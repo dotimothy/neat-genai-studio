@@ -75,6 +75,11 @@ from cli_think_suite import (  # noqa: E402,F401
     ThinkSplitterTests as CliThinkSplitterTests,
 )
 from asr_metadata_suite import AsrMetadataTests  # noqa: E402,F401
+from language_suite import (  # noqa: E402,F401
+    AskForLanguageTests,
+    DetectLanguageTests,
+    SpokenLanguageTests,
+)
 from supertonic_platform3_suite import (  # noqa: E402,F401
     BatchAxisTests as SupertonicBatchAxisTests,
     ModelAssetsTests as SupertonicModelAssetsTests,

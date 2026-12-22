@@ -54,6 +54,7 @@ from asr_metadata import (
     analyze_transcription,
     normalize_language_code,
 )
+from language_id import LANGUAGES, ask_for_language, detect_language
 import supertonic_tts
 import backend_mode
 from audio_api import (
@@ -321,7 +322,9 @@ class TalkController:
         self._reset_tps_counters()
 
         self.current_language = 'en'
-        self.supported_langs = supported_langs or ['en']
+        # Every language that a loaded engine speaks, not just the ones in the UI.
+        extra = set(getattr(self.st, 'languages', None) or ()) & set(LANGUAGES)
+        self.supported_langs = list(langs) + sorted(extra - set(langs))
         self._log_tts_coverage()
         # When False, spoken responses (PiperTTS) are skipped entirely — no
         # synthesis compute and no audio_chunk emitted.
@@ -371,6 +374,19 @@ class TalkController:
 
     def set_language(self, lang):
         self.current_language = lang if lang in self.supported_langs else 'xx'
+
+    def _language_of(self, text):
+        """The language to speak this piece of the answer in: the one it is
+        written in. A piece that does not tell keeps the answer's language."""
+        known = '' if self.current_language == 'xx' else self.current_language
+        # Two common words at least, so that one foreign word changes nothing.
+        found = detect_language(text, known, least=1.2)
+        if not found or found == self.current_language:
+            return self.current_language
+        spoken = found if found in self.supported_langs else 'xx'
+        if len(text.split()) >= 4 or found in ('ja', 'zh', 'ko', 'th'):
+            self.current_language = spoken        # the answer goes on in it
+        return spoken
 
     def set_tts_enabled(self, enabled):
         self.tts_enabled = bool(enabled)
@@ -804,11 +820,12 @@ class TalkController:
         start_time = time.time()
         sanitized_sentence = self._sanitize_for_tts(self.totalk)
         logging.info(f"{self.full_response} : {sanitized_sentence}")
+        language = self._language_of(sanitized_sentence)
 
         if (
             not force
             and self.tts_enabled
-            and self.current_language != 'xx'
+            and language != 'xx'
             and self.chunk_count < self.permissive_chunks
             and len(sanitized_sentence) < self.min_chars_first_chunks
         ):
@@ -824,7 +841,7 @@ class TalkController:
         elif sanitized_sentence in self.full_response:
             logging.info(f"Skipping synthesis for repeated text: {self.totalk}")
             self._reset_tps_counters()
-        elif self.tts_enabled and self.current_language != 'xx':
+        elif self.tts_enabled and language != 'xx':
             if self.browser_tts:
                 if generation_id is not None and not genai_app.is_generation_current(generation_id):
                     return
@@ -832,26 +849,26 @@ class TalkController:
                 genai_app.emit('audio_chunk', {
                     'text': sanitized_sentence.strip(),
                     'browser': True,
-                    'lang': self.current_language,
+                    'lang': language,
                     'tps': round(self.tps, 2),
                     'engine': 'browser',
                 })
                 self.chunk_count += 1
             else:
-                _, piper = self._get_piper(self.current_language, load=True)
+                _, piper = self._get_piper(language, load=True)
                 if piper is None:
-                    self._warn_missing_voice_once(self.current_language)
+                    self._warn_missing_voice_once(language)
                 else:
                     self.full_response.append(sanitized_sentence)
                     audio_duration = 0.0
                     elapsed_time = 0.0
                     if hasattr(piper, 'synthesize_stream'):
                         buffers = piper.synthesize_stream(
-                            sanitized_sentence, language=self.current_language
+                            sanitized_sentence, language=language
                         )
                     else:
                         buffers = [piper.synthesize(
-                            sanitized_sentence, language=self.current_language
+                            sanitized_sentence, language=language
                         )]
                     try:
                         for buffer in buffers:
@@ -2366,8 +2383,8 @@ class AppContext:
 
             # Handle form fields
             language = request.form.get('language', 'auto')
-            # For typed prompts while ASR is in auto mode, keep using the most
-            # recently detected UI language (English before the first recording).
+            # The language of the conversation so far (English at first): what a
+            # typed prompt is taken to be in when its own words do not tell.
             response_language = normalize_language_code(
                 request.form.get('responseLanguage', '')
             ) or 'en'
@@ -2462,8 +2479,11 @@ class AppContext:
                 logging.info(f"Attached board-camera frame (via {tool})")
 
             # If textchat is present, use it directly
+            answer_language = initial_tts_language
             if chat:
                 query_str = chat
+                answer_language = detect_language(chat, initial_tts_language) or initial_tts_language
+                self.talk_ctrl.set_language(answer_language)
             elif audio_file:
                 try:
                     # Use MLA Backend transcription - read directly from FileStorage
@@ -2505,6 +2525,7 @@ class AppContext:
                         # detected language. Unsupported languages intentionally
                         # produce text only instead of using a mismatched voice.
                         self.talk_ctrl.set_language(asr['tts_language'] or 'xx')
+                        answer_language = asr['language'] or answer_language
 
                         # Name the model that actually served this request, so
                         # the browser cannot credit a model that was switched to
@@ -2585,12 +2606,15 @@ class AppContext:
                             break
                 logging.info(f"Using single-shot mode (history disabled, {len(conversation_history)} messages)")
 
+            conversation_history = ask_for_language(conversation_history, answer_language)
+
             if compare_models:
                 turn_id = self.begin_compare_turn(conversation_history, compare_models, gen_params)
                 return jsonify({
                     'question': query_str,
                     'ttt': elapsed_time,
                     'asr': asr,
+                    'language': answer_language,
                     'rag_used': rag_used,
                     'rag_hits': rag_hits,
                     'compare': {
@@ -2611,6 +2635,7 @@ class AppContext:
                 'question': query_str,
                 'ttt': elapsed_time,
                 'asr': asr,
+                'language': answer_language,
                 'rag_used': rag_used,
                 'rag_hits': rag_hits,
             })

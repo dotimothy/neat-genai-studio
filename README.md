@@ -291,6 +291,11 @@ choice.
 - **The picture grows while it is described**: the persona steps aside and points it out,
   so an audience sees what the answer is about. It shows the exact frame, photo or upload
   that was sent. Click it to enlarge or shrink it.
+- **It answers in the language of the question**, spoken or typed, and speaks with a voice
+  for the language the answer is written in. Whisper detects spoken questions; typed ones
+  are recognized offline (`src/python/ui/language_id.py`). An unclear text, such as "OK",
+  stays in the language of the conversation. For very short spoken questions, picking the
+  language under **Settings → Transcription language** is more reliable.
 - The speech-bubble button hides the conversation, leaving only the persona and
   the message box; a dot on it marks a reply you have not seen. The browser
   remembers the choice.

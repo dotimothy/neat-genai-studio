@@ -1921,6 +1921,7 @@ async function startProcessingInternal(resultMessage, textchat = null, waitForTr
       if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
       updateAsrMetrics(data.asr);
       displayResult(data.question || resultMessage, 'static/sample_audio.wav', data.ttt);
+      if (!data.ignored) adoptLanguage(data.language);
       if (data.ignored) {
         activeGeneration = false;
         receivedEndSignal = true;
@@ -2649,9 +2650,15 @@ function updateAsrMetrics(metadata) {
   // and that guess is arbitrary — adopting it (e.g. 'nn') would make every
   // following typed prompt ask for a voice no engine has, silencing replies.
   if (metadata.language_detected && metadata.language && !metadata.ignored) {
-    _detectedSpeechLanguage = metadata.tts_language || metadata.language;
-    updateVoiceEngineForLanguage();
+    adoptLanguage(metadata.tts_language || metadata.language);
   }
+}
+
+/** The language the conversation is in now: typed and spoken questions both set it. */
+function adoptLanguage(language) {
+  if (!language || language === _detectedSpeechLanguage) return;
+  _detectedSpeechLanguage = language;
+  updateVoiceEngineForLanguage();
 }
 
 function displayTranscribedQuery(payload) {
