@@ -48,6 +48,9 @@ export PIPERTTS_PYTHON="${PIPERTTS_PYTHON:-}"
 SUPERTONIC_PYTHON="${SUPERTONIC_PYTHON:-}"
 SUPERTONIC_VENV_EXPLICIT="${SUPERTONIC_VENV:-}"
 SUPERTONIC_VENV="${SUPERTONIC_VENV:-${EXAMPLE_DIR}/.venv-supertonic}"
+# Kokoro (optional MLA TTS), resolved the same way by resolve_kokoro_env.
+KOKORO_VENV_EXPLICIT="${KOKORO_VENV:-}"
+KOKORO_VENV="${KOKORO_VENV:-${EXAMPLE_DIR}/.venv-kokoro}"
 SHUTDOWN_GRACE_SECONDS="${SHUTDOWN_GRACE_SECONDS:-10}"
 # Bounded relaunches so a server that dies immediately cannot respawn forever:
 # the budget counts consecutive relaunches that fail within
@@ -291,6 +294,7 @@ system_info() {
   [[ -n "${runtime_ver}" ]] && _kv "neat-runtime" "${runtime_ver}"
   _kv "python" "${py_ver:-unknown}"
   _kv "supertonic" "$(supertonic_installed && echo "models ${SUPERTONIC_MODELS_ROOT_RESOLVED:-}" || echo "not installed (./setup.sh installs it)")"
+  _kv "kokoro" "$(kokoro_installed && echo "models ${KOKORO_MODELS_ROOT_RESOLVED}" || echo "not installed (optional: INSTALL_KOKORO=1 ./setup.sh)")"
   _kv "host" "$(uname -sm 2>/dev/null || echo unknown)"
 }
 
@@ -436,6 +440,25 @@ supertonic_installed() {
      && -f "${SUPERTONIC_MODELS_ROOT_RESOLVED}/supertonic-3/onnx/tts.json" \
      && -f "${SUPERTONIC_MODELS_ROOT_RESOLVED}/supertonic-3-sima/supertonic_vector_field_sima_mpk.tar.gz" ]]
 }
+# Kokoro paths: environment > app.tts.kokoro in the config > defaults. The UI
+# finds the interpreter from KOKORO_VENV (or an explicit KOKORO_PYTHON).
+resolve_kokoro_env() {
+  local venv models
+  if [[ -z "${KOKORO_VENV_EXPLICIT}" ]]; then
+    venv="$(kokoro_config_value "${CONFIG_PATH}" venv)"
+    [[ -n "${venv}" ]] && KOKORO_VENV="${venv}"
+  fi
+  models="${KOKORO_MODELS_ROOT:-$(kokoro_config_value "${CONFIG_PATH}" models_root)}"
+  KOKORO_MODELS_ROOT_RESOLVED="${models:-/media/nvme/kokoro-tts}"
+  export KOKORO_VENV KOKORO_MODELS_ROOT="${KOKORO_MODELS_ROOT_RESOLVED}"
+}
+kokoro_installed() {
+  [[ -x "${KOKORO_VENV}/bin/python" && -f "${KOKORO_MODELS_ROOT_RESOLVED}/models/vocab.json" ]]
+}
+kokoro_fingerprint() {
+  cat "${PYTHON_DIR}/requirements-kokoro.txt" "${PYTHON_DIR}/ui/kokoro_sima/model_assets.json" 2>/dev/null \
+    | sha256sum | cut -d' ' -f1
+}
 # What a dependency refresh would change for Supertonic: its pinned requirements
 # the compiled-model pins in model_assets.json, and the reviewed model
 # revisions/checksums in setup.sh.
@@ -473,6 +496,22 @@ do_clean() {
   esac
   if [[ "${CLEAN_SUPERTONIC:-0}" == "1" && -e "${SUPERTONIC_MODELS_ROOT_RESOLVED}" ]]; then
     targets+=("${SUPERTONIC_MODELS_ROOT_RESOLVED}")
+  fi
+  # Kokoro likewise: a venv elsewhere and the models go only with CLEAN_KOKORO=1.
+  resolve_kokoro_env
+  if [[ -e "${KOKORO_VENV}" ]]; then
+    if [[ "${KOKORO_VENV}/" == "${EXAMPLE_DIR}"/* || "${CLEAN_KOKORO:-0}" == "1" ]]; then
+      targets+=("${KOKORO_VENV}")
+    else
+      info "Keeping the Kokoro venv outside this directory: ${KOKORO_VENV} (CLEAN_KOKORO=1 removes it)."
+    fi
+  fi
+  if [[ -e "${KOKORO_MODELS_ROOT_RESOLVED}" ]]; then
+    if [[ "${CLEAN_KOKORO:-0}" == "1" ]]; then
+      targets+=("${KOKORO_MODELS_ROOT_RESOLVED}")
+    else
+      info "Kokoro models under ${C_DIM}${KOKORO_MODELS_ROOT_RESOLVED}${C_RESET} are kept (CLEAN_KOKORO=1 removes them)."
+    fi
   fi
   for t in \
     "${DEFAULT_APP_VENV}" \
@@ -572,6 +611,8 @@ do_update() {
   local branch="${NEAT_STUDIO_BRANCH:-${NEAT_APPS_BRANCH:-main}}"
   local supertonic_before
   supertonic_before="$(supertonic_fingerprint)"
+  local kokoro_before
+  kokoro_before="$(kokoro_fingerprint)"
   if do_status >/dev/null 2>&1; then
     warn "The studio is running — restart it (./run.sh stop, then start) after updating."
   fi
@@ -647,9 +688,10 @@ do_update() {
     # which would break the documented update rather than protect anything. It
     # also picks up a custom venv recorded only in config.local.yaml.
     resolve_supertonic_env
+    resolve_kokoro_env
     local -a keep=()
     local cfg_path abs rel
-    for cfg_path in "${SUPERTONIC_VENV:-}" "${SUPERTONIC_MODELS_ROOT:-}"; do
+    for cfg_path in "${SUPERTONIC_VENV:-}" "${SUPERTONIC_MODELS_ROOT:-}" "${KOKORO_VENV}" "${KOKORO_MODELS_ROOT}"; do
       [[ -n "${cfg_path}" ]] || continue
       # Resolve without requiring the directory to exist yet; `local x=$(...)`
       # always returns 0, so the status is checked separately.
@@ -679,6 +721,7 @@ do_update() {
       --exclude='/.venv/' \
       --exclude='/.venv-pipertts/' \
       --exclude='/.venv-supertonic/' \
+      --exclude='/.venv-kokoro/' \
       --exclude='/config.local.yaml' \
       --exclude='/config.local.yaml.bak' \
       --exclude='/.local-certs/' \
@@ -708,12 +751,17 @@ do_update() {
     if [[ "$(supertonic_fingerprint)" != "${supertonic_before}" ]]; then
       warn "This update changes the Supertonic requirements or model revisions; run UPDATE_DEPS=1 ./run.sh update (or ./setup.sh) to apply them."
     fi
+    resolve_kokoro_env
+    if kokoro_installed && [[ "$(kokoro_fingerprint)" != "${kokoro_before}" ]]; then
+      warn "This update changes the Kokoro requirements or model revision; run UPDATE_DEPS=1 ./run.sh update (or ./setup.sh) to apply it."
+    fi
   else
     step "Refreshing Python dependencies…"
     # setup.sh must refresh the Supertonic runtime this installation actually
     # uses: hand it the persisted venv and models root (config.local.yaml),
     # not its defaults, unless the environment already names them.
     resolve_supertonic_env
+    resolve_kokoro_env
     if "${EXAMPLE_DIR}/setup.sh" --dependencies-only; then
       ok "Python dependencies refreshed."
     else
@@ -789,6 +837,7 @@ fi
 info "Config: ${C_DIM}${CONFIG_PATH}${C_RESET}"
 
 resolve_supertonic_env
+resolve_kokoro_env
 
 # `neat` runs an online update check, so allow skipping this with SHOW_SYSTEM_INFO=0.
 if [[ "${SHOW_SYSTEM_INFO:-1}" != "0" ]]; then

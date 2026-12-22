@@ -9,7 +9,7 @@ set -u
 #   ./speech.sh "Hello from Neat GenAI Studio."
 #   ./speech.sh 10.0.0.5:5000 "Guten Morgen." morgen.wav supertonic F2 de 1.2
 #
-# model: default | supertonic | piper-plus | piper-tts   voice: F1..F5 / M1..M5 (Supertonic)
+# model: default | supertonic | kokoro | piper-plus | piper-tts   voice: F1..F5 / M1..M5 (Supertonic), af_heart, bf_emma, … (Kokoro)
 # speed: 0.25-4.0 (clamped to the engine's range; the effective value is in X-Speed)
 
 # Where the Studio listens: a full base URL (http://… or https://…) as the first

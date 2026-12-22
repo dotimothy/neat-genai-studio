@@ -191,6 +191,12 @@ Other useful environment variables:
   [Text-to-speech](#text-to-speech-voices--languages). The models root is
   written to `config.local.yaml` under `app.tts.supertonic`, so `run.sh` finds a
   non-default location without re-exporting it.
+- `INSTALL_KOKORO`, `KOKORO_MODELS_ROOT`, `KOKORO_VENV`: install Kokoro, an
+  optional second MLA-accelerated engine with 54 voices (default off; an existing
+  install is kept up to date), where its model files are stored (default
+  `/media/nvme/kokoro-tts`) and where its runtime venv is built (default
+  `./.venv-kokoro`). It needs Neat Library v0.6.1; see
+  [Text-to-speech](#text-to-speech-voices--languages).
 - `TTS_OPTIONAL_VOICES`: optional voice ids to install, for example
   `mera,en_US-ljspeech-medium,zh_CN-chaowen-medium`.
 
@@ -421,6 +427,7 @@ to reclaim space or start fresh:
 ./run.sh --clean        # lists what will be removed, then asks to confirm
 ./run.sh --clean -y     # skip the prompt (or CLEAN_YES=1)
 CLEAN_SUPERTONIC=1 ./run.sh --clean   # also remove the downloaded Supertonic model files
+CLEAN_KOKORO=1 ./run.sh --clean       # also remove the downloaded Kokoro model files
 ```
 
 It stops a running instance first and lists each target with the total size
@@ -463,9 +470,10 @@ HTTP and cannot be reached from an HTTPS page).
 ```text
 POST /v1/audio/speech            JSON
   input            required, up to 4096 characters
-  model            default | supertonic | piper-plus | piper-tts   (a named engine is used or refused, never swapped;
+  model            default | supertonic | kokoro | piper-plus | piper-tts   (a named engine is used or refused, never swapped;
                    OpenAI's tts-1 / tts-1-hd / gpt-4o-mini-tts mean default; any other name answers 400)
-  voice            Supertonic speaker F1-F5 / M1-M5, per request. The Piper engines speak with the voice
+  voice            Supertonic speaker F1-F5 / M1-M5, or a Kokoro voice of the requested language (af_heart,
+                   ff_siwis, …), per request. The Piper engines speak with the voice
                    loaded for the language (chosen in the Studio's voice settings): omit voice or name
                    that one; any other Piper voice answers 400 rather than a different voice
   speed            0.25-4.0 (default 1.0); clamped to the engine's range, effective value in X-Speed
@@ -574,7 +582,7 @@ GET  /models/residency                   what is loaded right now, the limit, an
 GET  /models/memory                      accelerator memory: pool size, held by the runtime, per-model estimates
 POST /compare/stream {"turn", "model"}   one model's streamed answer to a side-by-side turn (the web UI's Compare)
 POST /compare/choose {"turn", "answer"}  record which answer the conversation continues from
-GET/POST /tts/engine; GET /supertonic/voices, /piperplus/voices, /voices; POST /supertonic/select, /piperplus/select, /voices/select   voice settings
+GET/POST /tts/engine; GET /supertonic/voices, /kokoro/voices, /piperplus/voices, /voices; POST /supertonic/select, /kokoro/select, /piperplus/select, /voices/select   voice settings
 POST /shutdown                     stop everything (not reachable cross-origin)
 ```
 
@@ -846,12 +854,13 @@ selector in Settings.
 | Engine | Licence | Runtime | Languages |
 | --- | --- | --- | --- |
 | **Supertonic 3** | OpenRAIL model terms (see notices) | PyNeat on the **MLA** (vector field + vocoder), onnxruntime (CPU text front end) | 30+ incl. English, German, Spanish, French, Italian, Portuguese, Japanese, **Korean**, Vietnamese (not Chinese) |
+| **Kokoro** (optional) | Apache 2.0 model and runtime; GPL-3.0 phonemizer | PyNeat on the **MLA** (ALBERT + vocoder), onnxruntime and PyTorch (CPU stages) | English (American, British), Spanish, French, Hindi, Italian, Japanese, Portuguese (Brazilian), Chinese (Mandarin) |
 | **piper-plus** | MIT runtime; model-specific terms | onnxruntime (CPU) | Japanese, English, Chinese, Spanish, French, Portuguese |
 | **piper-tts** | GPL-3.0 runtime; model-specific terms | onnxruntime (CPU) | English, Chinese, Spanish, French, Portuguese, German, Italian, Norwegian, Vietnamese |
 | **Browser** (Web Speech API) | None | client-side (your browser / OS) | any language your device has a voice for |
 
 - The speech API (`POST /v1/audio/speech`) honours an explicit `model`:
-  `supertonic`, `piper-plus` or `piper-tts` is dispatched to exactly that
+  `supertonic`, `kokoro`, `piper-plus` or `piper-tts` is dispatched to exactly that
   engine and answers 503 when it cannot speak the requested `language`; any
   other value (`default`, `tts-1`, …) goes through the router below.
 - **Supertonic 3** is the MLA-accelerated engine (runtime vendored under
@@ -862,6 +871,25 @@ selector in Settings.
   voice**. `SUPERTONIC_VOICE` picks the startup speaker; `SUPERTONIC_STEPS`
   (5-12, default 8) trades quality for latency. Replies are split into segments
   that fit the compiled 192-character contract and streamed one WAV per segment.
+- **Kokoro** is an optional second MLA engine: Kokoro-82M v1.0 compiled for
+  Modalix, with 54 voices at 24 kHz. Install it with
+  `INSTALL_KOKORO=1 ./setup.sh`; it needs Neat Library v0.6.1
+  (`sima-cli neat install core@v0.6.1`), about 2 GB for its venv and 350 MB for
+  its models, and `g++` with `python3-dev` to build one Japanese text library.
+  It takes no accelerator memory until it is first used: choose it under
+  **Settings → Voice engine**, or name it as `model` in the speech API. That
+  first use waits for the models to load, and Kokoro then stays loaded until the
+  Studio stops. Each voice speaks one language, so **Settings → Kokoro voice**
+  lists the voices of the selected language and remembers a choice per language.
+  Languages Kokoro does not speak (German, Korean, …) stay with the engine that
+  was preferred before. Replies are spoken a sentence at a time; a sentence over
+  the compiled limits (480 phoneme tokens, 12 seconds) is split. The runtime is
+  vendored under `src/python/ui/kokoro_sima/` and runs in its own venv and
+  worker (`kokoro_worker.py`); the models come from
+  [florianvoss/kokoro-sima](https://huggingface.co/florianvoss/kokoro-sima) at a
+  pinned revision and are verified by SHA-256 on every `setup.sh` run.
+  `KOKORO_THREADS` (1-16, default up to 8) sets its CPU threads. The paths
+  persist under `app.tts.kokoro` in `config.local.yaml`.
 - **Japanese** defaults to Piper Plus CSS10. CSS10 is declared public domain;
   the multilingual base model is CC BY 4.0 and its attribution is preserved in
   [the TTS notices](THIRD_PARTY_TTS_MODELS.md).
@@ -875,8 +903,8 @@ selector in Settings.
   no server-side Korean model: use Browser TTS when the client has a Korean
   voice; otherwise replies remain text-only.
 - **Voice engine**: a **Settings → Voice engine** dropdown chooses which engine
-  is preferred for languages more than one can speak (supertonic, piper-plus or
-  piper-tts). Languages only one engine supports are unaffected.
+  is preferred for languages more than one can speak (supertonic, kokoro,
+  piper-plus or piper-tts). Languages only one engine supports are unaffected.
 - **Browser**: selecting the **Browser** engine speaks replies on the client with
   the Web Speech API instead of synthesizing on the board (no server compute). The
   server still cleans each sentence (Markdown/LaTeX stripped), so the browser
@@ -1201,7 +1229,7 @@ Then test the browser UI:
 - Model hosting + control API: `src/python/server/main.py`, `src/python/server/model_manager.py`, `src/python/server/control_api.py`, `src/python/server/hub.py`
 - UI: `src/python/ui/main.py`, `src/python/ui/flask_app.py`
 - Terminal chat (CLI): `src/python/cli/main.py`
-- TTS engines: `src/python/ui/piperplus_tts.py` (Piper Plus, main venv), `src/python/ui/pipertts.py` + `src/python/ui/pipertts_worker.py` (piper-tts, isolated venv)
+- TTS engines: `src/python/ui/kokoro_tts.py` + `src/python/ui/kokoro_worker.py` (Kokoro, isolated venv), `src/python/ui/piperplus_tts.py` (Piper Plus, main venv), `src/python/ui/pipertts.py` + `src/python/ui/pipertts_worker.py` (piper-tts, isolated venv)
 - Voice/model install and policy: `src/python/voice_install.sh`, `src/python/ui/voice_catalog.py`, `src/python/ui/voice_catalog.json`, `THIRD_PARTY_TTS_MODELS.md`
 - Shared config: `src/python/shared/config.py`, `src/common/config.yaml`
 - Python dependencies: `src/python/requirements.txt` (main venv, Piper Plus), `src/python/requirements-pipertts.txt` (isolated piper-tts venv), `src/python/requirements-rag.txt`

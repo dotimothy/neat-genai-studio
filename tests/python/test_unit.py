@@ -109,6 +109,16 @@ from supertonic_tts_suite import (  # noqa: E402,F401
     SegmentTextTests as SupertonicSegmentTextTests,
     VendoredRuntimeTests as SupertonicVendoredRuntimeTests,
 )
+from kokoro_suite import (  # noqa: E402,F401
+    DiscoveryTests as KokoroDiscoveryTests,
+    EngineTests as KokoroEngineTests,
+    InstallerTests as KokoroInstallerTests,
+    RouterTests as KokoroRouterTests,
+    TextTests as KokoroTextTests,
+    VendoredPackageTests as KokoroVendoredPackageTests,
+    VoiceTests as KokoroVoiceTests,
+    WorkerProcessTests as KokoroWorkerProcessTests,
+)
 from voice_catalog_suite import (  # noqa: E402,F401
     test_catalog_has_simple_licenses_and_pinned_sources,
     test_catalog_rejects_blocked_license,

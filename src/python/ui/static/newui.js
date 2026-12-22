@@ -61,10 +61,11 @@ let currentSystemPrompt = '';
 let systemPromptRequestInFlight = false;
 // Preferred TTS engine (defaults to piper-tts, matching the backend). Drives
 // which voice-selection setting is shown (rhasspy voice vs piper-plus voice vs
-// Supertonic speaker). The server reports the real current engine on load.
+// Supertonic speaker vs Kokoro voice). The server reports the real current engine on load.
 let _currentTtsEngine = 'piper-tts';
 let _ppVoicesAvailable = false;
 let _stVoicesAvailable = false;
+let _kkVoicesAvailable = false;
 // Used for TTS routing while the transcription selector remains on Auto-detect.
 // English is the safe default for typed prompts before the first recording.
 let _detectedSpeechLanguage = 'en';
@@ -2996,13 +2997,14 @@ function setVoiceRowVisible(visible) {
   if (voiceRow) {
     // Keep the allowlisted server voice catalog reachable while Browser is
     // active so a language omitted during setup can be installed from the UI.
-    const show = visible && _currentTtsEngine !== 'piper-plus' && _currentTtsEngine !== 'supertonic';
+    const show = visible && !['piper-plus', 'supertonic', 'kokoro'].includes(_currentTtsEngine);
     voiceRow.style.display = show ? 'block' : 'none';
   }
 }
 
 // Show only the voice-selection setting relevant to the active engine:
-// supertonic -> its speaker picker; piper-plus -> its voice picker;
+// supertonic -> its speaker picker; kokoro -> its voices for the language;
+// piper-plus -> its voice picker;
 // piper-tts -> the rhasspy voice picker; browser -> the device-voice picker.
 function applyEngineVoiceVisibility() {
   const ppRow = document.getElementById('piperPlusVoiceRow');
@@ -3012,6 +3014,10 @@ function applyEngineVoiceVisibility() {
   const stRow = document.getElementById('supertonicVoiceRow');
   if (stRow) {
     stRow.style.display = (_currentTtsEngine === 'supertonic' && _stVoicesAvailable) ? '' : 'none';
+  }
+  const kkRow = document.getElementById('kokoroVoiceRow');
+  if (kkRow) {
+    kkRow.style.display = (_currentTtsEngine === 'kokoro' && _kkVoicesAvailable) ? '' : 'none';
   }
   const brRow = document.getElementById('browserVoiceRow');
   if (brRow) {
@@ -3433,7 +3439,49 @@ async function initSupertonicVoices() {
   };
 }
 
-// ---- Voice engine picker (supertonic / piper-plus / rhasspy piper-tts) -----
+// ---- Kokoro voice picker ---------------------------------------------------
+// A Kokoro voice speaks one language, so this lists the selected language's
+// voices and is refilled whenever the language changes.
+async function initKokoroVoices(lang) {
+  const sel = document.getElementById('kokoroVoiceSelect');
+  if (!sel) return;
+  let data = {};
+  try {
+    data = await (await fetch('/kokoro/voices?lang=' + encodeURIComponent(lang))).json();
+  } catch (e) { /* the row stays hidden */ }
+  if (lang !== getSelectedVoiceLanguage()) return;   // the language changed meanwhile
+  const voices = data.voices || [];
+  _kkVoicesAvailable = voices.length > 0;
+  sel.innerHTML = '';
+  voices.forEach(v => {
+    const o = document.createElement('option');
+    o.value = v.key;
+    o.textContent = v.label || v.key;
+    sel.appendChild(o);
+  });
+  if (data.current) sel.value = data.current;
+  const status = document.getElementById('kokoroVoiceStatus');
+  if (status) status.textContent = '';
+  applyEngineVoiceVisibility();
+  sel.onchange = async () => {
+    sel.disabled = true;
+    try {
+      const r = await fetch('/kokoro/select', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key: sel.value })
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || d.status !== 'ok') throw new Error((d && d.error) || 'failed to switch');
+      if (status) status.textContent = 'Active';
+    } catch (err) {
+      if (status) status.textContent = 'Failed: ' + err.message;
+    } finally {
+      sel.disabled = false;
+    }
+  };
+}
+
+// ---- Voice engine picker (supertonic / kokoro / piper-plus / rhasspy piper-tts) -----
 // Shows ONLY the engine(s) that can speak the currently selected language, so a
 // language is never offered an incompatible engine. When both engines support
 // it, the user can choose which is preferred; when only one does, it's shown
@@ -3455,7 +3503,7 @@ async function updateVoiceEngineForLanguage() {
   engines.forEach(e => {
     const o = document.createElement('option');
     o.value = e.key;
-    // CPU engines stay out of RAM until selected; say so in the picker.
+    // Some engines stay out of memory until selected; say so in the picker.
     o.textContent = (e.label || e.key) + (e.loaded === false ? ' · loads on select' : '');
     sel.appendChild(o);
   });
@@ -3487,6 +3535,7 @@ async function updateVoiceEngineForLanguage() {
     }
   };
   applyEngineVoiceVisibility();
+  initKokoroVoices(lang);
 }
 
 window.addEventListener('DOMContentLoaded', () => {
@@ -5329,6 +5378,7 @@ function updateAsrModelIndicator() {
 // that actually produced it, so RTF reads against the right engine.
 const TTS_ENGINE_LABELS = {
   'supertonic': 'Supertonic 3',
+  'kokoro': 'Kokoro',
   'piper-plus': 'piper-plus',
   'piper-tts': 'piper-tts',
   'browser': 'Browser',

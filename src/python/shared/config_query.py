@@ -30,6 +30,8 @@ FIELDS = {
     "web.cors_origins": lambda c: c.web.cors_origins,
     "supertonic.models_root": lambda c: c.supertonic.models_root,
     "supertonic.venv": lambda c: c.supertonic.venv,
+    "kokoro.models_root": lambda c: c.kokoro.models_root,
+    "kokoro.venv": lambda c: c.kokoro.venv,
 }
 
 

@@ -81,6 +81,26 @@ SUPERTONIC_UPSTREAM_HF_REPO="Supertone/supertonic-3"
 SUPERTONIC_UPSTREAM_HF_REVISION="${SUPERTONIC_UPSTREAM_HF_REVISION:-724fb5abbf5502583fb520898d45929e62f02c0b}"
 SUPERTONIC_SIMA_HF_REPO="florianvoss/supertonic-3-sima"
 SUPERTONIC_SIMA_HF_REVISION="${SUPERTONIC_SIMA_HF_REVISION:-9229108c974ef57810abce0889ac713a59e341a1}"
+# Kokoro v1.0 (a second MLA engine, 54 voices). Optional: its venv is about 2 GB
+# (PyTorch, spaCy, dictionaries) and it needs Neat Library 0.6.1. Unset, setup
+# keeps an install that is already there and otherwise leaves it out. The model
+# repository, revision and checksums are in ui/kokoro_sima/model_assets.json.
+INSTALL_KOKORO="${INSTALL_KOKORO:-}"
+KOKORO_MIN_PYNEAT="0.6.1"
+KOKORO_DEFAULT_VENV="${EXAMPLE_DIR}/.venv-kokoro"
+KOKORO_DEFAULT_MODELS_ROOT="/media/nvme/kokoro-tts"
+KOKORO_VENV="${KOKORO_VENV:-}"
+KOKORO_MODELS_ROOT="${KOKORO_MODELS_ROOT:-}"
+# Same precedence as Supertonic: environment > persisted config > defaults.
+resolve_kokoro_paths() {
+  KOKORO_VENV="${KOKORO_VENV:-$(kokoro_config_value "${CONFIG_PATH}" venv)}"
+  KOKORO_VENV="${KOKORO_VENV:-${KOKORO_DEFAULT_VENV}}"
+  KOKORO_MODELS_ROOT="${KOKORO_MODELS_ROOT:-$(kokoro_config_value "${CONFIG_PATH}" models_root)}"
+  KOKORO_MODELS_ROOT="${KOKORO_MODELS_ROOT:-${KOKORO_DEFAULT_MODELS_ROOT}}"
+  if [[ -z "${INSTALL_KOKORO}" ]]; then
+    if [[ -x "${KOKORO_VENV}/bin/python" ]]; then INSTALL_KOKORO=1; else INSTALL_KOKORO=0; fi
+  fi
+}
 SKIP_MODEL_DOWNLOAD="${SKIP_MODEL_DOWNLOAD:-0}"
 CPU_TORCH_VERSION="${CPU_TORCH_VERSION:-2.8.0+cpu}"
 DEPENDENCIES_ONLY=0
@@ -241,6 +261,13 @@ Environment:
   SUPERTONIC_MODELS_ROOT        Where the Supertonic model files are stored
                                 default: /media/nvme/supertonic-tts/models
   SUPERTONIC_VENV               Runtime venv path. default: ./.venv-supertonic
+  INSTALL_KOKORO                Install Kokoro, an optional second MLA-accelerated
+                                TTS engine with 54 voices (needs Neat Library
+                                0.6.1 and about 2.5 GB), 1 or 0. default: 0, or 1
+                                when it is already installed
+  KOKORO_MODELS_ROOT            Where the Kokoro model files are stored
+                                default: /media/nvme/kokoro-tts
+  KOKORO_VENV                   Runtime venv path. default: ./.venv-kokoro
   CPU_TORCH_VERSION             CPU-only PyTorch version for RAG installs
                                 default: 2.8.0+cpu
   SKIP_MODEL_DOWNLOAD           Write config without downloading models, 1 or 0
@@ -319,6 +346,7 @@ info "Installing UI + RAG requirements (incl. piper-plus)…"
   -r "${EXAMPLE_DIR}/src/python/requirements-rag.txt"
 ok "UI virtual environment ready."
 resolve_supertonic_paths
+resolve_kokoro_paths
 
 # Supertonic 3: hybrid TTS whose vector field and vocoder run on the MLA through
 # PyNeat. The runtime package is vendored in src/python/ui/supertonic_sima/; its
@@ -414,15 +442,17 @@ _local_pyneat_wheel() {
 
 # Platform 3.0 installs PyNeat into the Neat environment (PYNEAT_PYTHON,
 # ~/pyneat) and sima-cli no longer provides a wheel. When that environment runs
-# the same Python version as the Supertonic venv, link the installed pyneat
+# the same Python version as the engine's venv, link the installed pyneat
 # distribution (its top-level entries from RECORD plus its .dist-info) into the
 # venv: the worker then runs exactly the installed runtime while the venv keeps
 # its own numpy and onnxruntime pins.
+# Usage: _link_installed_pyneat [venv] [runtime check]; Supertonic's by default.
 _link_installed_pyneat() {
+  local venv="${1:-${SUPERTONIC_VENV}}" runtime_ok="${2:-_supertonic_runtime_ok}"
   local target venv_version listing path
-  target="$("${SUPERTONIC_VENV}/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])' 2>/dev/null)" \
+  target="$("${venv}/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])' 2>/dev/null)" \
     || return 1
-  venv_version="$("${SUPERTONIC_VENV}/bin/python" -c 'import sys; print("%d.%d" % sys.version_info[:2])')" || return 1
+  venv_version="$("${venv}/bin/python" -c 'import sys; print("%d.%d" % sys.version_info[:2])')" || return 1
   listing="$("${PYNEAT_PYTHON}" - "${venv_version}" <<'PY' 2>/dev/null
 import sys
 from importlib.metadata import distribution
@@ -445,7 +475,7 @@ PY
     links+=("${link}")
     ln -sfn "${path}" "${link}" || break
   done <<<"${listing}"
-  _supertonic_runtime_ok && return 0
+  "${runtime_ok}" && return 0
   # Remove the links again so a later wheel install cannot write through them
   # into the Neat environment.
   rm -f "${links[@]}"
@@ -662,6 +692,124 @@ install_supertonic() {
   return 0
 }
 
+# Kokoro v1.0: ALBERT and the vocoder run on the MLA through PyNeat, the
+# phonemizer and small stages on the CPU. Same arrangement as Supertonic: the
+# runtime is vendored (src/python/ui/kokoro_sima/), its dependencies get their
+# own venv, and kokoro_worker.py serves the UI from it.
+_kokoro_runtime_ok() {
+  local py="${KOKORO_VENV}/bin/python"
+  [[ -x "${py}" ]] || return 1
+  # The text libraries load before pyneat, as in the worker (see kokoro_sima/engine.py).
+  PYTHONPATH="${EXAMPLE_DIR}/src/python/ui" "${py}" - <<'PY' >/dev/null 2>&1
+import kokoro_sima
+import numpy, torch, onnxruntime, ml_dtypes
+from misaki import en, espeak, ja, zh
+import pyneat
+PY
+}
+
+# A venv whose build failed part-way is removed, so the engine is cleanly absent.
+_kokoro_venv_failed() {
+  warn "$1 Kokoro TTS skipped."
+  rm -rf "${KOKORO_VENV}"
+  return 1
+}
+
+_kokoro_requirements() {
+  # PyTorch first, from the CPU index: PyPI's x86 build would pull in CUDA.
+  "${KOKORO_VENV}/bin/python" -m pip install \
+    --index-url https://download.pytorch.org/whl/cpu "torch==2.8.0+cpu" \
+    && "${KOKORO_VENV}/bin/python" -m pip install --ignore-requires-python \
+      -r "${EXAMPLE_DIR}/src/python/requirements-kokoro.txt"
+}
+
+_kokoro_venv() {
+  local version wheel="${PYNEAT_WHEEL}"
+  version="$(_installed_pyneat_version)"
+  step "Creating isolated Kokoro venv: ${C_DIM}${KOKORO_VENV}${C_RESET}"
+  python3 -m venv --clear "${KOKORO_VENV}" \
+    || _kokoro_venv_failed "Could not create ${KOKORO_VENV}." || return 1
+  "${KOKORO_VENV}/bin/python" -m pip install --upgrade pip >/dev/null \
+    || _kokoro_venv_failed "pip upgrade failed in the Kokoro venv." || return 1
+  info "Installing the Kokoro runtime requirements (isolated, about 2 GB)…"
+  _kokoro_requirements \
+    || _kokoro_venv_failed "Kokoro requirements failed to install (mojimoji builds from source: it needs 'sudo apt-get install g++ python3-dev')." \
+    || return 1
+  if [[ -z "${wheel}" ]] && _link_installed_pyneat "${KOKORO_VENV}" _kokoro_runtime_ok; then
+    ok "Kokoro venv ready (PyNeat ${version:-unknown} linked from ${PYNEAT_PYTHON})."
+    return 0
+  fi
+  [[ -n "${wheel}" ]] || wheel="$(_local_pyneat_wheel "${version}" || true)"
+  [[ -n "${wheel}" ]] \
+    || _kokoro_venv_failed "The installed PyNeat does not import in the Kokoro venv; set PYNEAT_WHEEL to its wheel." || return 1
+  # --no-deps: the wheel must not move the pinned numpy/onnxruntime.
+  "${KOKORO_VENV}/bin/python" -m pip install --no-deps "${wheel}" && _kokoro_runtime_ok \
+    || _kokoro_venv_failed "The Kokoro runtime does not import with ${wheel##*/}." || return 1
+  ok "Kokoro venv ready."
+}
+
+# Model files that are missing or do not match model_assets.json, one per line.
+_kokoro_bad_files() {
+  python3 - "${EXAMPLE_DIR}/src/python/ui/kokoro_sima/model_assets.json" "${KOKORO_MODELS_ROOT}" <<'PY'
+import hashlib, json, sys
+from pathlib import Path
+for name, want in json.load(open(sys.argv[1]))["files"].items():
+    path = Path(sys.argv[2]) / name
+    digest = hashlib.sha256()
+    if path.is_file():
+        with path.open("rb") as stream:
+            while block := stream.read(1 << 20):
+                digest.update(block)
+    if digest.hexdigest() != want:
+        print(name)
+PY
+}
+
+_kokoro_models() {
+  local pins="${EXAMPLE_DIR}/src/python/ui/kokoro_sima/model_assets.json" listing repo revision rel
+  info "Verifying the Kokoro model files in ${C_DIM}${KOKORO_MODELS_ROOT}${C_RESET}…"
+  listing="$(_kokoro_bad_files)" || return 1
+  if [[ -n "${listing}" ]]; then
+    local -a bad=()
+    mapfile -t bad <<<"${listing}"
+    read -r repo revision < <(python3 -c 'import json, sys; a = json.load(open(sys.argv[1])); print(a["repo"], a["revision"])' "${pins}")
+    mkdir -p "${KOKORO_MODELS_ROOT}" || return 1
+    for rel in "${bad[@]}"; do rm -f "${KOKORO_MODELS_ROOT}/${rel}"; done   # never keep a bad copy
+    step "Downloading ${#bad[@]} Kokoro model files (${repo}@${revision:0:12})…"
+    HF_HOME="${KOKORO_MODELS_ROOT}/.hf-cache" hf_download "${KOKORO_VENV}/bin/hf" "${repo}" "${bad[@]}" \
+      --revision "${revision}" --local-dir "${KOKORO_MODELS_ROOT}" || return 1
+    listing="$(_kokoro_bad_files)" || return 1
+    if [[ -n "${listing}" ]]; then
+      warn "Checksum mismatch after download: ${listing//$'\n'/ }"
+      return 1
+    fi
+  fi
+  ok "All Kokoro model files verified."
+}
+
+# install_kokoro [refresh]: `refresh` re-applies the pinned requirements to a
+# usable venv. Always returns 0: Kokoro is optional and the other engines remain.
+install_kokoro() {
+  local version
+  section "Kokoro (MLA text-to-speech)"
+  version="$(_installed_pyneat_version)"
+  if [[ -n "${version}" && "$(printf '%s\n' "${KOKORO_MIN_PYNEAT}" "${version}" | sort -V | head -n1)" != "${KOKORO_MIN_PYNEAT}" ]]; then
+    warn "Kokoro needs Neat Library ${KOKORO_MIN_PYNEAT} or newer (installed PyNeat: ${version}); skipped. Update with: sima-cli neat install core@v${KOKORO_MIN_PYNEAT}"
+    return 0
+  fi
+  if ! _kokoro_runtime_ok; then
+    _kokoro_venv || return 0
+  elif [[ "${1:-}" == "refresh" ]] && ! { _kokoro_requirements && _kokoro_runtime_ok; }; then
+    warn "Kokoro requirements refresh failed; rebuilding the venv."
+    _kokoro_venv || return 0
+  fi
+  if ! _kokoro_models; then
+    warn "Kokoro model download or verification failed; rerun setup.sh to retry. The other TTS engines remain available."
+    return 0
+  fi
+  ok "Kokoro ready (venv ${C_DIM}${KOKORO_VENV}${C_RESET}, models ${C_DIM}${KOKORO_MODELS_ROOT}${C_RESET}). Select it under Settings -> Voice engine."
+}
+
 # piper-tts ships the same top-level `piper` package as piper-plus, so it gets
 # its own venv; the UI reaches it through a subprocess worker.
 step "Creating isolated piper-tts venv: ${C_DIM}${PIPERTTS_VENV}${C_RESET}"
@@ -682,6 +830,7 @@ if [[ "${DEPENDENCIES_ONLY}" == "1" ]]; then
   else
     info "Supertonic 3 install skipped (INSTALL_SUPERTONIC=0)."
   fi
+  [[ "${INSTALL_KOKORO}" == "1" ]] && install_kokoro refresh
   ok "Dependency refresh complete; models, voices, config and RAG data were unchanged."
   exit 0
 fi
@@ -883,6 +1032,10 @@ app:
       # in the environment override).
       models_root: "${SUPERTONIC_MODELS_ROOT}"
       venv: "$([[ "${SUPERTONIC_VENV}" == "${SUPERTONIC_DEFAULT_VENV}" ]] || printf '%s' "${SUPERTONIC_VENV}")"
+    kokoro:
+      # Kokoro (optional MLA TTS), installed with INSTALL_KOKORO=1 ./setup.sh.
+      models_root: "${KOKORO_MODELS_ROOT}"
+      venv: "$([[ "${KOKORO_VENV}" == "${KOKORO_DEFAULT_VENV}" ]] || printf '%s' "${KOKORO_VENV}")"
 
   rag:
     enabled: true
@@ -945,6 +1098,11 @@ if [[ "${INSTALL_SUPERTONIC}" == "1" ]]; then
   install_supertonic
 else
   info "Supertonic 3 install skipped (INSTALL_SUPERTONIC=0)."
+fi
+if [[ "${INSTALL_KOKORO}" == "1" ]]; then
+  install_kokoro
+else
+  info "Kokoro not installed (INSTALL_KOKORO=1 ./setup.sh adds this optional MLA voice engine)."
 fi
 
 # Offer a convenient `neat-ai` shell alias for ./run.sh. Noninteractive setup
