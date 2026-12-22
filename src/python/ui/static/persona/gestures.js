@@ -20,6 +20,7 @@ export const POSES = {
   present: pose([-1.12, -2.62, .95], [.42, 1.9, .40], [-.10, 0, .30], [.06, .08, .12, .16], 0, .5),
   cheer: pose([-1.32, -2.05, .75], [-.05, .30, .06], [.05, 0, -.04], [1, 1, 1, 1], .95, 0),
   jazz: pose([-1.38, -2.12, .85], [-.05, .10, .12], [-.12, 0, .06], [0, 0, 0, .04], 0, 1.3),
+  indicate: pose([-1.10, -2.45, .95], [.18, .35, .62], [0, 0, .30], [0, 1, 1, 1], .9, 0),
   hello: pose([-1.42, -2.35, .85], [0, 0, .10], [-.05, 0, .05], [.02, .02, .04, .08], .05, .9),
   one: pose([-1.22, -2.55, .95], [.05, .2, .04], [0, 0, 0], [0, 1, 1, 1], .95, .2),
   two: pose([-1.22, -2.55, .95], [.05, .2, .04], [0, 0, 0], [0, 0, 1, 1], .95, .9),
@@ -38,6 +39,8 @@ export const GESTURES = {
   open: { left: 'open' }, offer: { right: 'offer' }, both: { left: 'open', right: 'open' },
   // Presenting: an open hand shows the way, and the eyes go with it.
   present: { left: 'present', look: -.5 }, unveil: { right: 'present', look: .5 }, showcase: { left: 'present', right: 'present' },
+  // Beside a picture, which stands on the viewer's right.
+  indicate: { right: 'indicate', look: .8 }, regard: { right: 'present', look: .9 },
   wonder: { right: 'chin' }, ask: { left: 'offer', roll: .05 },
   cheer: { left: 'cheer', right: 'cheer', sway: [.10, 13] }, jazz: { left: 'jazz', right: 'jazz', sway: [.09, 17] },
   precise: { right: 'pinch' }, chop: { left: 'chop' }, frame: { left: 'chop', right: 'chop' },
@@ -45,6 +48,7 @@ export const GESTURES = {
 // Hands for each manner of speaking, when no single word asks for a gesture.
 export const MOODS = {
   present: { hands: ['present', 'both', 'showcase', 'precise', 'chop', 'unveil', 'frame'] },
+  showing: { hands: ['regard', 'indicate'] },
   curious: { hands: ['wonder', 'ask', 'shrug'] },
   excited: { hands: ['jazz', 'cheer', 'big'] },
 };

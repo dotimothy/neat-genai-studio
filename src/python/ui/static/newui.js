@@ -1679,6 +1679,18 @@ function initializeUtteranceSpeedControl() {
   updateUtteranceSpeedValue();
   speedRange.addEventListener('input', updateUtteranceSpeedValue);
 }
+// The picture of the question on its way, as people know it: without the black
+// bars that fit it to the model's input.
+let turnPicture = '';
+function shownPicture() {
+  if (imageIsUploaded()) return document.getElementById('imageOverlay').src;
+  const frame = document.createElement('canvas');
+  frame.width = cameraPreview.videoWidth; frame.height = cameraPreview.videoHeight;
+  if (!frame.width) return '';
+  frame.getContext('2d').drawImage(cameraPreview, 0, 0);
+  return frame.toDataURL('image/jpeg', .9);
+}
+
 function captureAndAnimateSnap(textchat = null) {
   const includeImageCheckbox = document.getElementById('toggleImagePrompt');
 
@@ -1805,6 +1817,7 @@ function captureAndAnimateSnap(textchat = null) {
   }
 
   lastCapturedImageDataUrl = canvas.toDataURL('image/png');
+  turnPicture = shownPicture();
 
   snapAnimation.src = lastCapturedImageDataUrl;
 
@@ -1940,14 +1953,17 @@ async function startProcessingInternal(resultMessage, textchat = null, waitForTr
 
   const includeImageCheckbox = document.getElementById('toggleImagePrompt');
   // Side-by-side answers are written, not spoken, and have their own display.
+  const withImage = !!(includeImageCheckbox && includeImageCheckbox.checked && snapAnimation.src);
   if (!compareModels.length) {
     announce('turn', {
       voice: waitForTranscription,
-      image: !!(includeImageCheckbox && includeImageCheckbox.checked && snapAnimation.src),
+      image: withImage,
+      picture: withImage ? turnPicture || lastCapturedImageDataUrl || '' : '',
       recall: !!(isRagEnabled() && searchRag && searchRag.checked),
       model: _lastRequestModel,
     });
   }
+  turnPicture = '';
   const languageSelect = document.getElementById('languageSelect');
   const selectedLanguage = languageSelect ? languageSelect.value : 'en';
 

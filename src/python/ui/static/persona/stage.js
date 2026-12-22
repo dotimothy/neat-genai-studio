@@ -160,7 +160,8 @@ function gesticulate(line, done) {
   for (let i = lines.indexOf(line) + 1; i > 0 && i < lines.length && !/[.!?。！？]/.test(sentence); i++) sentence += ` ${lines[i].text}`;
   const mood = moodOf((sentence.match(/^[^.!?。！？]*[.!?。！？]*/) || [sentence])[0]);
   persona.setMood(mood);
-  lastGesture = gestureFor(now.trim(), lastGesture, mood);
+  // Statements about a picture point it out.
+  lastGesture = gestureFor(now.trim(), lastGesture, shown.big && mood === 'present' ? 'showing' : mood);
   persona.gesture(lastGesture, Math.max(1.5, now.length * secondsPerChar + .6));
 }
 
@@ -230,7 +231,8 @@ const has = (id) => turn.steps.has(id);
 const busy = (id) => has(id) && turn.steps.get(id).status === 'busy';
 const since = (id) => performance.now() - turn.steps.get(id).since;
 
-function onTurn({ voice, image, recall, model }) {
+function onTurn({ voice, image, picture, recall, model }) {
+  if (picture) showPicture(picture); else hidePicture();
   if (!voice) yours = null;
   persona?.setMood('');
   turn.steps.clear(); trail.textContent = '';
@@ -269,7 +271,7 @@ function onToken({ thinking }) {
 function onEnd({ message, stopped } = {}) {
   if (!turn.active) return;
   turn.active = false;
-  if (stopped) { message = 'Stopped'; lastSpoke = -1e9; persona?.setMood(''); }
+  if (stopped) { message = 'Stopped'; lastSpoke = -1e9; persona?.setMood(''); hidePicture(); }
   yours = null;
   for (const id of ['hear', 'look', 'recall', 'think']) if (busy(id)) step(id, turn.steps.get(id).el.children[1].textContent, message || '', message ? 'failed' : 'done');
   if (has('write')) {
@@ -330,6 +332,8 @@ function tick() {
   runLive(next, Math.min(.1, (performance.now() - lastTick) / 1000));
   lastTick = performance.now();
   trackSpeaking(speech);
+  keepPicture(next);
+  lightMetrics();
   if (speech || browserLine) yours = null;
   gesticulate(speech ? speech.line : browserLine, speech ? speech.done : 0);
   if (speech) showCaption(speech.line, speech.done);
@@ -415,7 +419,7 @@ async function startPersona() {
     persona = new Persona($('agentCanvas'), bust, { reducedMotion: matchMedia('(prefers-reduced-motion: reduce)').matches });
     persona.mouthSource = mouthNow;
     recolor();
-    new ResizeObserver(() => persona.resize()).observe($('agentCanvas'));
+    new ResizeObserver(() => { persona.resize(); placePicture(); }).observe($('agentCanvas'));
     $('agentCanvas').addEventListener('webglcontextlost', () => fallBack(new Error('the graphics context was lost')));
   })();
   try { await starting; } catch (err) { fallBack(err); }
@@ -452,7 +456,7 @@ const on = (type, fn) => window.addEventListener(`studio:${type}`, (e) => fn(e.d
 on('turn', onTurn); on('heard', onHeard); on('recall', onRecall); on('token', onToken);
 on('end', onEnd); on('fail', onFail); on('silence', onSilence); on('speech', onSpeech); on('recording', onRecording);
 on('voice', () => { voiceDue = performance.now(); });
-on('newchat', () => { turn.active = false; turn.steps.clear(); trail.textContent = ''; onSilence(); });
+on('newchat', () => { turn.active = false; turn.steps.clear(); trail.textContent = ''; onSilence(); hidePicture(); });
 on('utterance', ({ text, phase, at }) => {
   if (phase === 'start') browserLine = { text, since: performance.now(), at: 0 };
   else if (phase === 'word' && browserLine) browserLine.at = at + 1;
@@ -461,24 +465,85 @@ on('utterance', ({ text, phase, at }) => {
 $('viewAgent').addEventListener('click', () => setView('agent'));
 $('viewChat').addEventListener('click', () => setView('chat'));
 
-// The camera's picture, since the rail that also shows it is closed here.
-const view = $('agentCamera'), feed = $('agentCameraVideo');
-let noticeTimer = 0;
-on('camera', ({ stream, error }) => {
-  clearTimeout(noticeTimer);
-  feed.srcObject = stream || null;
-  view.classList.toggle('is-error', !!error);
-  $('agentCameraText').textContent = error || 'Live Camera';
-  view.hidden = !stream && !error;
-  if (error) noticeTimer = setTimeout(() => { view.hidden = true; }, 6000);
-});
+// ---- the picture: small while the camera runs, large while it is talked about ---
+// The rail that also shows the camera is closed here.
+const view = $('agentCamera'), feed = $('agentCameraVideo'), label = $('agentCameraText');
+const still = document.createElement('img');
+still.className = 'agent-picture'; still.alt = 'The picture this answer is about';
+view.prepend(still);
+const shown = { big: false, until: 0, notice: '', timer: 0 };
+function renderView() {
+  view.classList.toggle('is-error', !!shown.notice);
+  view.classList.toggle('is-big', shown.big && !shown.notice);
+  label.textContent = shown.notice || (shown.big ? 'What I See' : 'Live Camera');
+  view.hidden = !shown.notice && !shown.big && !feed.srcObject;
+  placePicture();
+}
+function showPicture(src) {
+  still.src = src;
+  shown.big = true; shown.until = performance.now() + 60000;
+  renderView();
+}
+function hidePicture() { if (shown.big) { shown.big = false; renderView(); } }
+/** It stays up for the answer and a moment longer; a silent one takes longer to read. */
+function keepPicture(state) {
+  if (!shown.big) return;
+  const now = performance.now();
+  if (turn.active || state === 'speaking' || state === 'thinking') shown.until = now + ($('toggleTTS')?.checked === false ? 15000 : 5000);
+  else if (now > shown.until) hidePicture();
+}
+/** As large as fits beside the persona, or above it on a tall, narrow stage. */
+function placePicture() {
+  const w = stage.clientWidth, h = stage.clientHeight, tall = h > w * 1.15, big = view.classList.contains('is-big');
+  stage.classList.toggle('has-picture', big);
+  $('chatSection').classList.toggle('has-picture', big);
+  persona?.stand(!big ? '' : tall ? 'under' : 'left');
+  if (!big) { view.style.width = ''; return; }
+  const ratio = still.naturalWidth / still.naturalHeight || 4 / 3;
+  const room = tall ? { w: w - 24, h: h * .40 } : { w: w * .58, h: h - 64 - (h > 520 ? 272 : 110) };
+  const width = Math.round(Math.min(room.w, Math.max(90, room.h) * ratio));
+  view.style.width = `${width}px`;
+  $('chatSection').style.setProperty('--picture-w', `${width}px`);
+  $('chatSection').style.setProperty('--picture-h', `${Math.round(width / ratio)}px`);
+}
+still.addEventListener('load', placePicture);
+view.addEventListener('click', () => { if (still.getAttribute('src') && !shown.notice) { shown.big = !shown.big; shown.until = performance.now() + 15000; renderView(); } });
 /** Say briefly why something could not start. */
 function notice(text) {
-  clearTimeout(noticeTimer);
-  const { hidden } = view, label = $('agentCameraText').textContent;
-  view.classList.add('is-error'); $('agentCameraText').textContent = text; view.hidden = false;
-  noticeTimer = setTimeout(() => { view.classList.remove('is-error'); $('agentCameraText').textContent = label; view.hidden = hidden; }, 6000);
+  clearTimeout(shown.timer);
+  shown.notice = text;
+  shown.timer = setTimeout(() => { shown.notice = ''; renderView(); }, 6000);
+  renderView();
 }
+on('camera', ({ stream, error }) => {
+  feed.srcObject = stream || null;
+  if (error) notice(error); else renderView();
+});
+
+// ---- live metrics, floating in the scene beside the persona ---------------------
+const metrics = $('metricsSection');
+const [heardGroup, answeredGroup, spokeGroup] = metrics.querySelectorAll('.metric-group');
+const tilt = { x: 0, y: 0 };
+function lightMetrics() {
+  heardGroup.classList.toggle('is-live', !!mic || busy('hear'));
+  answeredGroup.classList.toggle('is-live', busy('think') || busy('write'));
+  spokeGroup.classList.toggle('is-live', busy('speak'));
+  // They hang in the same space as the figure: sway with it, and glow with the voice.
+  const t = performance.now() / 1000, still = persona.calm ? 0 : 1;
+  tilt.x += ((persona.pointer.x * 5 + Math.sin(t * .5) * 1.6) * still - tilt.x) * .06;
+  tilt.y += ((persona.pointer.y * 4 + Math.sin(t * .7) * 1.2) * still - tilt.y) * .06;
+  metrics.style.setProperty('--turn', `${tilt.x.toFixed(2)}deg`);
+  metrics.style.setProperty('--nod', `${tilt.y.toFixed(2)}deg`);
+  metrics.style.setProperty('--voice', Math.min(1, persona.mouth.level).toFixed(2));
+}
+const dimEmpty = () => {
+  for (const v of metrics.querySelectorAll('.metric-value')) {
+    v.parentElement.classList.toggle('is-empty', /^(—|0s?|)$/.test(v.textContent.trim()));
+    v.parentElement.classList.toggle('is-waiting', v.textContent === '...');
+  }
+};
+new MutationObserver(dimEmpty).observe(metrics, { subtree: true, characterData: true, childList: true });
+dimEmpty();
 
 // The transcript folds away completely; a dot says a reply landed in it meanwhile.
 const thread = $('agentThread');

@@ -138,7 +138,8 @@ export class Persona {
     this.micLevel = 0;
     this.pointer = { x: 0, y: 0 };
     this.pose = { yaw: 0, pitch: 0, roll: 0, brow: 0, smile: 0, blink: 0, gx: 0, gy: 0, nod: 0,
-      quirk: 0, furrow: 0, purse: 0, press: 0, part: 0, skew: 0, lean: 0, strain: 0, curious: 0, excited: 0 };
+      quirk: 0, furrow: 0, purse: 0, press: 0, part: 0, skew: 0, lean: 0, strain: 0, curious: 0, excited: 0, aside: 0, under: 0 };
+    this.place = '';
     this.mood = '';
     this.muse = MUSE[0]; this.museUntil = 0; this.insight = 0;
     this.wave = new Float32Array(WAVE);
@@ -434,6 +435,8 @@ export class Persona {
   gesture(name, seconds = 2.6) { if (GESTURES[name]) this.act = { name, until: this.time + seconds }; }
   /** 'present', 'curious', 'excited' or '': how the current sentence is said. */
   setMood(mood) { this.mood = mood; }
+  /** Make room for a picture: 'left' of it, 'under' it, or '' for centre stage. */
+  stand(place) { this.place = place; }
   _gesture(dt) {
     if (this.state === 'speaking') this.spokeAt = this.time;
     else if (this.mood && this.time - (this.spokeAt ?? 0) > 9) this.mood = '';
@@ -455,7 +458,7 @@ export class Persona {
     const sway = this.calm ? 0 : g.sway ? g.sway[0] * Math.sin(t * g.sway[1]) : s === 'listening' ? -.05 * Math.sin(t * 2.1) * this.pose.strain - loud * .05 : .025 * Math.sin(t * 1.7);
     ['left', 'right'].forEach((side, i) => {
       const arm = this.arms[i];
-      arm.update(dt, g[side] || (wait || s !== 'idle' ? 'low' : this.arms[i].last), { show: !!g[side] || wait, beat, sway, room: this.room });
+      arm.update(dt, g[side] || (wait || s !== 'idle' ? 'low' : this.arms[i].last), { show: !!g[side] || wait, beat, sway, room: this.room + (i ? -1 : 1) * this.root.position.x });
       if (g[side]) arm.last = g[side];
       arm.uniform.value = arm.shown;
     });
@@ -471,6 +474,13 @@ export class Persona {
     const near = p.lean + p.curious * .45 + p.excited * .25;
     this.root.position.set(p.lean * .16 * calm, (Math.abs(Math.sin(this.time * 6.5)) * .07 * p.excited - near * .16) * calm, near * 1.5 * calm);
     this.root.rotation.set(p.lean * .07 * calm, 0, 0);
+    p.aside = ease(p.aside, this.place === 'left' ? 1 : 0, 3.6, dt);
+    p.under = ease(p.under, this.place === 'under' ? 1 : 0, 3.6, dt);
+    // Step back as far as the space that is left asks for.
+    const d = this.camera.position.z, half = this.view, k = 1 + (Math.max(1, 3.1 / (.84 * half)) - 1) * p.aside + .45 * p.under;
+    this.root.position.x -= .585 * half * k * p.aside;
+    this.root.position.y -= 1.75 * p.under;
+    this.root.position.z -= (k - 1) * d;
     return loud;
   }
 
@@ -502,6 +512,7 @@ export class Persona {
     cam.position.set(0, -.62, d);
     cam.lookAt(0, -.82, 0);
     cam.updateProjectionMatrix();
+    this.view = half * d * aspect;                   // half the visible width at the figure
     this.room = half * (d - .9) * aspect;            // half the width a raised hand may use
     if (!this.running) this.render(0);
   }
@@ -586,7 +597,8 @@ export class Persona {
     let gx = this.pointer.x * .35 + this.glance.x * .4, gy = Math.max(-.22, this.pointer.y * .25) + this.glance.y * .3;
     if (thinking) { gx = .42 + .12 * Math.sin(t * .8); gy = .5; }
     // Eyes in thought never rest: small jumps around the place they went to.
-    if (musing) { const jump = Math.floor(t * 2.6); gx = mu.gx + .16 * Math.sin(jump * 7.3); gy = mu.gy + .10 * Math.sin(jump * 4.1); }
+    if (musing) { const jump = Math.floor(t * 2.6); gx = mu.gx + .16 * Math.sin(jump * 7.3); gy = mu.gy + .10 * Math.sin(jump * 4.1);
+      if (p.aside > .3) { gx = 1.0 + .22 * Math.sin(jump * 7.3); gy = .05 + .30 * Math.sin(jump * 4.1); } }     // studying the picture
     if (speaking && g.look) gx += g.look * calm;
     if (listening) { gx = -.36 * calm; gy = .05; }     // the ear is turned, the eyes stay on the speaker
     if (off) { gx = 0; gy = -.5; }
@@ -596,7 +608,7 @@ export class Persona {
     p.nodSrc = ease(p.nodSrc ?? 0, m.level, 3, dt);
     const stress = Math.max(0, m.level - p.nodSrc);
     p.nod = ease(p.nod, stress, 9, dt);
-    const yaw = this.pointer.x * .16 + Math.sin(t * .43) * .05 * calm + (listening ? (.46 + .10 * p.strain) * calm : musing ? mu.yaw * calm : thinking ? .16 : 0) + (speaking ? Math.sin(t * .91) * .06 * calm + (g.look || 0) * .22 * calm : 0);
+    const yaw = this.pointer.x * .16 + Math.sin(t * .43) * .05 * calm + (listening ? (.46 + .10 * p.strain) * calm : musing ? (mu.yaw * (1 - p.aside) + .42 * p.aside) * calm : thinking ? .16 : 0) + (speaking ? Math.sin(t * .91) * .06 * calm + (g.look || 0) * .22 * calm : 0);
     const pitch = -this.pointer.y * .07 + Math.sin(t * .61) * .02 * calm + (musing ? mu.pitch * calm : thinking ? -.10 : 0) + (off ? .20 : 0) + (p.nod * .16 + this.insight * .10) * calm + (listening ? (.03 + heard * .13) * calm : 0);
     const roll = Math.sin(t * .37) * .02 * calm + (listening ? (.17 + .07 * p.strain) * calm : 0) + (musing ? mu.roll * calm : 0) + (g.roll || 0) * calm + p.curious * .15 * calm + p.excited * Math.sin(t * 6.5) * .05 * calm + (speaking ? Math.sin(t * .73) * .025 * calm : 0);
     p.yaw = ease(p.yaw, yaw, 3.2, dt); p.pitch = ease(p.pitch, pitch, 5, dt); p.roll = ease(p.roll, roll, 3, dt);

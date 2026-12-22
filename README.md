@@ -282,12 +282,15 @@ choice.
 - **The list on the left is what the Studio did for this turn**: transcribed the
   question, looked at the image, searched your documents, reasoned, wrote, spoke,
   each with its measured time or rate.
-- **Live metrics** run along the top: transcription, first token, tokens per second
+- **Live metrics** float beside the persona, and the stage at work lights up: transcription, first token, tokens per second
   (counted live while the reply is written, then replaced by the server's own
   measurement), first audio and real-time factor.
 - **The camera button in the message box** turns the camera on and off. While it is on,
   its picture shows beside the persona and every question includes what it sees. In the
   agent view it starts off. **Take Photo** asks about a single shot either way.
+- **The picture grows while it is described**: the persona steps aside and points it out,
+  so an audience sees what the answer is about. It shows the exact frame, photo or upload
+  that was sent. Click it to enlarge or shrink it.
 - The speech-bubble button hides the conversation, leaving only the persona and
   the message box; a dot on it marks a reply you have not seen. The browser
   remembers the choice.

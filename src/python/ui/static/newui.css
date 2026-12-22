@@ -1504,6 +1504,8 @@ body.solutions-open { overflow: hidden; }
    reach Settings), and a persisted collapsed state would zero its width and
    make the drawer — and Settings — unreachable. */
 @media (min-width: 761px) {
+  /* At the window's edge the handle stays inside it, or the page scrolls sideways. */
+  body.rail-collapsed .rail-collapse-btn { left: auto; right: 0; transform: translateY(-50%); }
   body.rail-collapsed .side-rail { flex-basis: 0 !important; width: 0 !important; border-left: none; overflow: hidden; }
 }
 body.rail-collapsed .rail-collapse-btn { opacity: 1; }
