@@ -38,7 +38,7 @@ class AgentPageTests(unittest.TestCase):
             self.assertIn(name, page)
             self.assertTrue((UI / "static" / name).is_file(), name)
         for script in ("stage.js", "persona.js", "lipsync.js", "livewords.js", "mic-tap.js",
-                       "gestures.js", "arms.js", "space.js"):
+                       "gestures.js", "arms.js", "space.js", "person.js", "looks.js"):
             self.assertNotRegex(_read(PERSONA / script), r"https?://", script)   # the Studio works offline
 
     def test_announced_events_and_listeners_match(self):
@@ -76,6 +76,82 @@ class BustTests(unittest.TestCase):
             tags = [names[v] for v in tri[i:i + 3]]
             for loop in ("lip:in", "eye:in"):
                 self.assertFalse(all(t.startswith(loop) for t in tags), f"shard {i // 3} covers {loop}")
+
+
+class PersonTests(BustTests):
+    """The realistic character moves on the same rig, so the same rules hold."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.bust = json.loads(_read(PERSONA / "person.json"))
+        cls.count = len(cls.bust["positions"]) // 3
+
+    def test_every_vertex_says_whether_it_is_hair(self):
+        self.assertEqual(self.bust["style"], "person")
+        self.assertEqual(len(self.bust["mask"]), self.count)
+
+
+class CastTests(unittest.TestCase):
+    """Every character on offer is complete: a sculpt on the rig, a look, a voice."""
+
+    @classmethod
+    def setUpClass(cls):
+        stage = _read(PERSONA / "stage.js")
+        block = stage[stage.index("const CHARACTERS = {"):]
+        block = block[:block.index("\n};")]
+        cls.cast = dict(re.findall(r"^  (\w+): \{.*?file: './(\w+\.json)'", block, re.M))
+
+    def test_the_cast(self):
+        self.assertEqual(list(self.cast), ["neat", "nova", "timothy", "tessa", "butler", "winifred", "hero"])
+
+    def test_sculpts_fit_the_rig(self):
+        loops = {f"{part}:{ring}:{side}" for part, rings in (("lip", ("in", "mid", "out")), ("eye", ("in", "out")))
+                 for ring in rings for side in "ulc"}
+        looks = _read(PERSONA / "looks.js")
+        for name, file in self.cast.items():
+            with self.subTest(character=name):
+                bust = json.loads(_read(PERSONA / file))
+                count = len(bust["positions"]) // 3
+                self.assertEqual(len(bust["tag"]), count)
+                self.assertLess(count, 65536)                      # indices are 16 bit
+                self.assertLess(max(bust["triangles"]), count)
+                self.assertEqual(len(bust["region"]) * 3, len(bust["triangles"]))
+                self.assertLessEqual(loops, set(bust["tags"]))
+                self.assertEqual((bust["mouth"], bust["eye"]), ({"y": -.565}, {"x": .278, "y": -.004}))
+                if bust.get("style") == "person":
+                    self.assertEqual(len(bust["mask"]), count)
+                    self.assertIn(f"  {bust.get('look', 'person')}: look({{", looks)
+
+    def test_neat_wears_a_shirt_with_a_closed_collar(self):
+        bust = json.loads(_read(PERSONA / "bust.json"))
+        self.assertTrue(bust["shirt"])
+        collar = {v for t, r in enumerate(bust["region"]) if r == 7 for v in bust["triangles"][t * 3:t * 3 + 3]}
+        xs = [bust["positions"][v * 3] for v in collar if bust["positions"][v * 3 + 2] > 0]
+        self.assertLess(min(x for x in xs if x > 0) - max(x for x in xs if x < 0), 40)     # thousandths
+
+    def test_the_language_is_asked_for_last(self):
+        # The other way round, the butlers answered Japanese and Spanish in English.
+        route = _read(UI / "flask_app.py")
+        self.assertRegex(route, r"ask_for_language\(\s*ask_for_manner\(conversation_history, character\), answer_language\)")
+
+    def test_voices_and_manners_belong_to_characters(self):
+        import sys
+        if str(UI) not in sys.path:
+            sys.path.insert(0, str(UI))
+        from characters import CHARACTERS, ask_for_manner, voice_of
+        self.assertEqual(set(CHARACTERS), set(self.cast))
+        voices = [voice_of(c) for c in CHARACTERS]
+        self.assertEqual(len(set(voices)), len(voices), "every character sounds different")
+        self.assertTrue(all(voice_of(c) in {f"{s}{i}" for s in "FM" for i in range(1, 6)} for c in CHARACTERS))
+        for female in ("nova", "tessa", "winifred"):
+            self.assertTrue(voice_of(female).startswith("F"))
+        question = [{"role": "user", "content": "Is tea ready?"}]
+        self.assertIn("butler", ask_for_manner(question, "butler")[0]["content"])
+        self.assertEqual(question[0]["content"], "Is tea ready?")
+        self.assertIs(ask_for_manner(question, "neat"), question)
+        for unknown in ("", None, "<script>"):
+            self.assertIs(ask_for_manner(question, unknown), question)
+            self.assertIsNone(voice_of(unknown))
 
 
 @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")

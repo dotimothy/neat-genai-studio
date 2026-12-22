@@ -23,6 +23,7 @@
   <script src="{{ url_for('static', filename='vendor/marked-katex.umd.js') }}"></script>
   <!-- The agent view: the persona is drawn with a local three.js -->
   <link rel="stylesheet" href="{{ url_for('static', filename='persona/stage.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='splash.css') }}">
   <script type="importmap">{"imports": {"three": "{{ url_for('static', filename='vendor/three/three.module.min.js') }}"}}</script>
 </head>
 
@@ -32,7 +33,33 @@
     // Before first paint, so the page does not flash from one view to the other.
     if (localStorage.getItem('studioView') !== 'chat') document.body.classList.add('agent-view');
     if (localStorage.getItem('studioThread') === 'hidden') document.body.classList.add('thread-hidden');
+    if (localStorage.getItem('studioSplash') !== 'off') document.body.classList.add('splash-on');
+    if (localStorage.getItem('theme')) document.documentElement.dataset.theme = localStorage.getItem('theme');
   </script>
+
+  <!-- Splash: the Neat star comes together from its shards. splash.js ends it. -->
+  <div id="splash" class="splash" role="img" aria-label="Neat GenAI Studio">
+    <div class="splash-glow"></div>
+    <svg class="splash-star" viewBox="-130 -130 260 260" aria-hidden="true">
+      <g class="splash-sparks">
+        <path d="M-96-70l9 5-11 7z" fill="#5998dd"/><path d="M84-88l10 8-13 3z" fill="#a4cc2d"/><path d="M104 46l-12 2 8 10z" fill="#d26728"/>
+        <path d="M-78 88l12-5-3 13z" fill="#d1cee6"/><path d="M-112 22l8-8 4 11z" fill="#c0e8db"/><path d="M52 104l3-12 9 8z" fill="#2a9c4f"/>
+        <path d="M34-112l9 6-10 6z" fill="#c0e8db"/><path d="M-40-108l3 11-11-4z" fill="#a4cc2d"/><path d="M112-14l-10-5 1 11z" fill="#5998dd"/>
+      </g>
+      <polygon points="0,0 0,-100 21,-21" fill="#2a9c4f" style="--x:70px;--y:-150px;--r:140deg;--d:.05s"/>
+      <polygon points="0,0 21,-21 100,0" fill="#a4cc2d" style="--x:190px;--y:-60px;--r:-160deg;--d:.13s"/>
+      <polygon points="0,0 100,0 21,21" fill="#4f7f1f" style="--x:180px;--y:90px;--r:200deg;--d:.21s"/>
+      <polygon points="0,0 21,21 0,100" fill="#d26728" style="--x:60px;--y:170px;--r:-120deg;--d:.29s"/>
+      <polygon points="0,0 0,100 -21,21" fill="#d1cee6" style="--x:-80px;--y:160px;--r:150deg;--d:.09s"/>
+      <polygon points="0,0 -21,21 -100,0" fill="#2b5f9c" style="--x:-190px;--y:80px;--r:-190deg;--d:.17s"/>
+      <polygon points="0,0 -100,0 -21,-21" fill="#5998dd" style="--x:-170px;--y:-80px;--r:130deg;--d:.25s"/>
+      <polygon points="0,0 -21,-21 0,-100" fill="#c0e8db" style="--x:-60px;--y:-170px;--r:-150deg;--d:.33s"/>
+    </svg>
+    <div class="splash-title">Neat GenAI Studio</div>
+    <div class="splash-line"></div>
+    <div class="splash-sub">On-Device LLM · VLM · Speech</div>
+    <div class="splash-foot">Running on SiMa.ai Modalix</div>
+  </div>
 
   <div id="mainDashboard" class="dashboard">
 
@@ -297,6 +324,9 @@
           <span class="gear">⏱</span> Benchmark
         </button>
 
+        <button id="restartButton" class="rail-shutdown-btn rail-restart-btn js-restart" type="button" title="Restart the Studio on the Board">
+          <span aria-hidden="true">↻</span> Restart Studio
+        </button>
         <button id="shutdownButton" class="rail-shutdown-btn" type="button" title="Stop the studio (both processes) and close the app">
           <span aria-hidden="true">⏻</span> Shutdown
         </button>
@@ -340,6 +370,7 @@
           <button class="settings-tab" type="button" role="tab" data-tab="devices">Camera &amp; Audio</button>
           <button class="settings-tab" type="button" role="tab" data-tab="appearance">Appearance</button>
           <button class="settings-tab" type="button" role="tab" data-tab="rag" id="tabRag">Knowledge (RAG)</button>
+          <button class="settings-tab settings-restart js-restart" type="button" title="Restart the Studio on the Board"><span aria-hidden="true">↻</span> Restart Studio</button>
         </nav>
         <div class="settings-tab-content" id="settingsSection">
           <section class="settings-tab-panel is-active" data-tab="model" role="tabpanel">
@@ -1025,6 +1056,7 @@
     });
   </script>
   <script src="{{ url_for('static', filename='newui.js') }}"></script>
+  <script src="{{ url_for('static', filename='splash.js') }}"></script>
   <script type="module" src="{{ url_for('static', filename='persona/stage.js') }}"></script>
   <script src="{{ url_for('static', filename='socket.io.min.js') }}"></script>
 </body>

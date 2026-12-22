@@ -5,11 +5,11 @@
  * or without it. Every step in the trail stands for something the Studio did.
  */
 import { analyzeSpeech, sampleSpeech, waveformPeaks } from './lipsync.js';
-import { gestureFor, moodOf } from './gestures.js';
+import { MANNERS, gestureFor, moodOf } from './gestures.js';
 import { LiveWords, splitWords } from './livewords.js';
 
 const $ = (id) => document.getElementById(id);
-const VIEW_KEY = 'studioView', THREAD_KEY = 'studioThread';
+const VIEW_KEY = 'studioView', THREAD_KEY = 'studioThread', HANDS_KEY = 'studioHands', CHARACTER_KEY = 'studioCharacter';
 const stage = $('agentStage');
 const caption = $('agentCaption'), wave = $('agentWave'), trail = $('agentTrail');
 const stateEl = $('agentState'), stateText = $('agentStateText'), mute = $('agentMute');
@@ -161,7 +161,7 @@ function gesticulate(line, done) {
   const mood = moodOf((sentence.match(/^[^.!?。！？]*[.!?。！？]*/) || [sentence])[0]);
   persona.setMood(mood);
   // Statements about a picture point it out.
-  lastGesture = gestureFor(now.trim(), lastGesture, shown.big && mood === 'present' ? 'showing' : mood);
+  lastGesture = gestureFor(now.trim(), lastGesture, shown.big && mood === 'present' ? 'showing' : mood, Math.random, dressed);
   persona.gesture(lastGesture, Math.max(1.5, now.length * secondsPerChar + .6));
 }
 
@@ -297,7 +297,7 @@ function trackSpeaking(speech) {
 }
 
 // ---- state ---------------------------------------------------------------------
-const LABEL = { idle: 'Ready', listening: 'Listening', thinking: 'Thinking', speaking: 'Speaking', loading: 'Loading Model', offline: 'No Model Loaded' };
+const LABEL = { idle: 'Ready', listening: 'Listening', thinking: 'Thinking', speaking: 'Speaking', loading: 'Loading Model', unloading: 'Unloading Model', offline: 'No Model Loaded' };
 let greeted = false, lastTick = 0;
 let state = '', lastSpoke = -1e9, voiceDue = -1e9;
 function readState(speech) {
@@ -310,9 +310,36 @@ function readState(speech) {
   // Speech has arrived but is not audible yet: the first reply also has to
   // start the audio device.
   if (now - voiceDue < 3000) return 'thinking';
-  if (window.serverBusy && window.serverBusy()) return 'loading';
+  if (load || (window.serverBusy && window.serverBusy())) return 'loading';
   if (window.modelReady && !window.modelReady()) return 'offline';
   return 'idle';
+}
+
+// ---- the figure exists only while a model does ----------------------------------
+let load = null;                           // {out, keep, fall, pct, since, line}
+function onModel({ phase, of, keep = false }) {
+  // An unload may still be tidying up when the next load has begun.
+  if (phase === 'end') { if (load && load.out === (of === 'unload')) load = null; return; }
+  greeted = keep && greeted;
+  // Another model takes over: the figure comes apart first, then forms anew.
+  load = { out: phase === 'unload', keep, fall: phase === 'load', pct: null, since: performance.now(), line: null };
+}
+function onProgress({ pct, text }) {
+  if (!load) return;
+  if (typeof pct === 'number') load.pct = pct;
+  if (text && text !== load.line?.text) load.line = { text };
+}
+/** How much of the figure there should be now. The face waits for the model. */
+function formed() {
+  if (document.body.classList.contains('splash-on')) return 0;      // it makes its entrance after the splash
+  if (load?.keep) return 1;
+  if (!load) return window.modelReady && !window.modelReady() && !(window.serverBusy && window.serverBusy()) ? 0 : 1;
+  const waited = (performance.now() - load.since) / 1000;
+  const share = load.pct == null ? 1 - Math.exp(-waited / 20) : load.pct / 100;
+  if (load.out) return .75 * (1 - share);
+  if (load.fall && persona.uniforms.uAssemble.value > .01) return 0;
+  load.fall = false;
+  return .06 + .64 * share;
 }
 
 function tick() {
@@ -322,11 +349,14 @@ function tick() {
   persona.micLevel = listen();
   const next = readState(speech);
   // A wave for whoever has just arrived.
-  if (next === 'idle' && !greeted) { greeted = true; setTimeout(() => { if (state === 'idle') persona?.gesture('hello', 2.8); }, 2300); }
+  changeOver();
+  persona.form = incoming ? 0 : formed();
+  if (next === 'idle' && persona.whole && !greeted) { greeted = true; setTimeout(() => { if (state === 'idle') persona?.gesture(MANNERS[dressed]?.instead.hello || 'hello', 2.8); }, 900); }
+  const label = LABEL[load?.out ? 'unloading' : next];
+  if (stateText.textContent !== label) stateText.textContent = label;
   if (next !== state) {
     state = next;
     stage.dataset.state = state;
-    stateText.textContent = LABEL[state];
     persona.setState(state);
   }
   runLive(next, Math.min(.1, (performance.now() - lastTick) / 1000));
@@ -339,6 +369,7 @@ function tick() {
   if (speech) showCaption(speech.line, speech.done);
   else if (browserLine) showCaption(browserLine, browserLine.at / Math.max(1, browserLine.text.length));
   else if (yours) { /* hearWords keeps it current */ }
+  else if (load?.line) showCaption(load.line, 2);
   else if (mic) showCaption(HINT, 2);
   else if (!pendingSpeech()) clearCaption();
   drawWave(speech);
@@ -407,18 +438,90 @@ function runLive(state, dt) {
 }
 liveButton.addEventListener('click', () => setLive(!live.on));
 
+// ---- settings that only matter to the persona: Settings > Appearance -----------
+const appearance = document.querySelector('.settings-tab-panel[data-tab="appearance"]');
+function settingRow(id, label, control, before) {
+  const row = document.createElement('div'), text = document.createElement('label');
+  row.className = 'setting-row'; text.className = 'setting-label'; text.htmlFor = control.id = id;
+  text.textContent = label;
+  if (before) { text.textContent = ` ${label}`; text.prepend(control); row.append(text); } else row.append(text, control);
+  appearance?.append(row);
+}
+const hands = document.createElement('input');
+hands.type = 'checkbox'; hands.checked = localStorage.getItem(HANDS_KEY) !== 'off';
+hands.addEventListener('change', () => { localStorage.setItem(HANDS_KEY, hands.checked ? 'on' : 'off'); if (persona) persona.hands = hands.checked; });
+
+const daytime = () => { const h = new Date().getHours(); return h >= 4 && h < 12 ? 'Good Morning' : h >= 12 && h < 18 ? 'Good Afternoon' : 'Good Evening'; };
+/** Who is on stage. A character is a sculpt on the shared rig, and how it says hello. */
+const CHARACTERS = {
+  neat: { name: 'Neat', about: 'Made of Shards', file: './bust.json', hello: 'Hi, I’m Neat. Ask Me Anything, Out Loud or Typed.' },
+  nova: { name: 'Nova', about: 'Made of Shards', file: './nova.json', hello: 'Hi, I’m Nova. Ask Me Anything, Out Loud or Typed.' },
+  timothy: { name: 'Timothy', about: 'Realistic, SiMa.ai Polo', file: './person.json', hello: 'Hi, I’m Timothy’s AI Double. Ask Me Anything, Out Loud or Typed.' },
+  tessa: { name: 'Tessa', about: 'Realistic, SiMa.ai Polo', file: './tessa.json', hello: 'Hi, I’m Tessa. Ask Me Anything, Out Loud or Typed.' },
+  butler: { name: 'Whitmore', about: 'The Butler', file: './butler.json', hello: () => `${daytime()}. Whitmore, at Your Service. How May I Help?` },
+  winifred: { name: 'Winifred', about: 'The Lady Butler', file: './winifred.json', hello: () => `${daytime()}. Winifred, at Your Service. How May I Help?` },
+  hero: { name: 'SiMaSuperman', about: 'The Hero', file: './hero.json', hello: 'SiMaSuperman, Ready for Takeoff. How Can I Help?' },
+};
+let character = CHARACTERS[localStorage.getItem(CHARACTER_KEY)] ? localStorage.getItem(CHARACTER_KEY) : 'neat';
+let dressed = '', incoming = null;             // who the figure is now, and the sculpt waiting to replace it
+const sculpts = {};
+const sculpt = (id) => (sculpts[id] ??= fetch(new URL(CHARACTERS[id].file, import.meta.url)).then((r) => {
+  if (!r.ok) throw new Error(`${CHARACTERS[id].file}: ${r.status}`);
+  return r.json();
+}).catch((err) => { delete sculpts[id]; throw err; }));
+const chooser = document.createElement('select'), swapper = document.createElement('button');
+chooser.className = 'setting-select';
+for (const [id, c] of Object.entries(CHARACTERS)) chooser.append(new Option(`${c.name} (${c.about})`, id));
+chooser.addEventListener('change', () => cast(chooser.value));
+swapper.type = 'button'; swapper.className = 'agent-tool agent-swap';
+swapper.innerHTML = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="3.3"/><path d="M5.5 19.5a6.5 6.5 0 0113 0M2 6h3.500M4 4l2 2-2 2M22 11h-3.500M20 9l-2 2 2 2"/></svg>';
+swapper.addEventListener('click', () => { const ids = Object.keys(CHARACTERS); cast(ids[(ids.indexOf(character) + 1) % ids.length]); });
+mute.before(swapper);
+settingRow('characterSelect', 'Agent view: character', chooser);
+settingRow('toggleHands', 'Agent view: hand gestures', hands, true);
+function credits() {
+  const hello = document.querySelector('.agent-hello'), ids = Object.keys(CHARACTERS), after = CHARACTERS[ids[(ids.indexOf(character) + 1) % ids.length]];
+  chooser.value = character;
+  stage.dataset.character = character;
+  swapper.title = `Switch Character to ${after.name}`; swapper.setAttribute('aria-label', swapper.title);
+  if (hello) { const line = CHARACTERS[character].hello; hello.textContent = typeof line === 'function' ? line() : line; }
+}
+/** The one on stage comes apart, and the other forms from the pieces. */
+async function cast(id) {
+  if (!CHARACTERS[id] || id === character) return;
+  const before = character;
+  character = id; credits();
+  try {
+    const bust = await sculpt(id);
+    if (id !== character) return;                       // changed again meanwhile
+    localStorage.setItem(CHARACTER_KEY, id);
+    incoming = id === dressed ? null : { id, bust };
+  } catch (err) {
+    console.warn('That character could not be loaded:', err);
+    if (id === character) { character = before; credits(); notice('Character Unavailable'); }
+  }
+}
+function changeOver() {
+  if (!incoming || persona.uniforms.uAssemble.value > .01) return;
+  persona.become(incoming.bust); persona.manner = dressed = incoming.id; incoming = null; greeted = false;
+}
+credits();
+
 // ---- view switch -----------------------------------------------------------------
 function inAgentView() { return document.body.classList.contains('agent-view'); }
 async function startPersona() {
   if (persona || broken) return;
   starting ??= (async () => {
+    const who = character;
     const [{ Persona }, bust] = await Promise.all([
       import('./persona.js'),
-      fetch(new URL('./bust.json', import.meta.url)).then((r) => { if (!r.ok) throw new Error(`bust.json: ${r.status}`); return r.json(); }),
+      sculpt(who).then((b) => { dressed = who; return b; }).catch(() => { dressed = character = 'neat'; credits(); return sculpt('neat'); }),
     ]);
     persona = new Persona($('agentCanvas'), bust, { reducedMotion: matchMedia('(prefers-reduced-motion: reduce)').matches });
-    persona.mouthSource = mouthNow;
+    persona.mouthSource = mouthNow; persona.manner = dressed;
+    persona.hands = hands.checked;
     recolor();
+    if (character !== dressed) { const id = character; character = dressed; cast(id); }     // changed while it was loading
     new ResizeObserver(() => { persona.resize(); placePicture(); }).observe($('agentCanvas'));
     $('agentCanvas').addEventListener('webglcontextlost', () => fallBack(new Error('the graphics context was lost')));
   })();
@@ -455,6 +558,7 @@ function recolor() {
 const on = (type, fn) => window.addEventListener(`studio:${type}`, (e) => fn(e.detail || {}));
 on('turn', onTurn); on('heard', onHeard); on('recall', onRecall); on('token', onToken);
 on('end', onEnd); on('fail', onFail); on('silence', onSilence); on('speech', onSpeech); on('recording', onRecording);
+on('model', onModel); on('progress', onProgress);
 on('voice', () => { voiceDue = performance.now(); });
 on('newchat', () => { turn.active = false; turn.steps.clear(); trail.textContent = ''; onSilence(); hidePicture(); });
 on('utterance', ({ text, phase, at }) => {

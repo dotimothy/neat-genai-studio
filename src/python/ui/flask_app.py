@@ -54,6 +54,7 @@ from asr_metadata import (
     analyze_transcription,
     normalize_language_code,
 )
+from characters import ask_for_manner, voice_of
 from language_id import LANGUAGES, ask_for_language, detect_language
 import kokoro_tts
 import supertonic_tts
@@ -178,6 +179,9 @@ def _supervisor_pid():
                 pass
     return None
 
+
+# Tells one run of the Studio from the next, for a page that waits for a restart.
+INSTANCE = os.urandom(6).hex()
 
 genai_app = None
 ttfs = 0
@@ -331,6 +335,7 @@ class TalkController:
         self._reset_tps_counters()
 
         self.current_language = 'en'
+        self.character_voice = None  # a character's own Supertonic speaker, for this reply
         self.supported_langs = self._spoken_languages(langs)
         self._log_tts_coverage()
         # When False, spoken responses (PiperTTS) are skipped entirely — no
@@ -953,15 +958,18 @@ class TalkController:
                     self._warn_missing_voice_once(language)
                 else:
                     self.full_response.append(sanitized_sentence)
+                    # Only Supertonic can change speakers per sentence.
+                    speaker = self.character_voice if piper is self.st else None
+                    as_character = {'voice': speaker} if speaker else {}
                     audio_duration = 0.0
                     elapsed_time = 0.0
                     if hasattr(piper, 'synthesize_stream'):
                         buffers = piper.synthesize_stream(
-                            sanitized_sentence, language=language
+                            sanitized_sentence, language=language, **as_character
                         )
                     else:
                         buffers = [piper.synthesize(
-                            sanitized_sentence, language=language
+                            sanitized_sentence, language=language, **as_character
                         )]
                     try:
                         for buffer in buffers:
@@ -976,7 +984,7 @@ class TalkController:
                                 'tps': round(self.tps, 2),
                                 'rtf': round(rtf, 2),
                                 'engine': self._engine_name(piper),
-                                'voice': self._engine_voice(piper, language),
+                                'voice': speaker or self._engine_voice(piper, language),
                             })
                     finally:
                         close = getattr(buffers, 'close', None)
@@ -2338,6 +2346,27 @@ class AppContext:
             threading.Thread(target=_shutdown, name="gui-shutdown", daemon=True).start()
             return jsonify({'status': 'shutting-down'})
 
+        @self.app.route('/restart', methods=['POST'])
+        def restart_studio():
+            # run.sh shuts both processes down like /shutdown does, then starts
+            # itself again. Without it there is nobody to start the Studio.
+            pid = _supervisor_pid() if os.environ.get('NEAT_RUN_CAN_RESTART') == '1' else None
+            try:
+                if pid:
+                    os.kill(pid, 0)      # still there?
+            except OSError:
+                pid = None
+            if not pid:
+                return jsonify({'error': 'This Studio was not started by run.sh, or by an older '
+                                         'one. Restart it on the board.'}), 409
+
+            def _restart():
+                time.sleep(0.6)          # let the response out first
+                os.kill(pid, signal.SIGUSR1)
+            logging.info("Restart requested from the web UI")
+            threading.Thread(target=_restart, name="gui-restart", daemon=True).start()
+            return jsonify({'status': 'restarting', 'instance': INSTANCE})
+
         @self.app.route('/models/card', methods=['GET'])
         def models_card():
             name = request.args.get('name', '')
@@ -2586,6 +2615,8 @@ class AppContext:
             # Set before any tokens are enqueued so the worker never synthesizes.
             self.talk_ctrl.set_tts_enabled(enable_tts)
             self.talk_ctrl.set_utterance_speed(utterance_speed)
+            character = request.form.get('character', '')
+            self.talk_ctrl.character_voice = voice_of(character)
             had_active_generation = self.interrupt_active_generation(
                 preserve_partial=include_chat_history
             )
@@ -2747,7 +2778,9 @@ class AppContext:
                             break
                 logging.info(f"Using single-shot mode (history disabled, {len(conversation_history)} messages)")
 
-            conversation_history = ask_for_language(conversation_history, answer_language)
+            # The language comes last: a manner described in English after it wins over it.
+            conversation_history = ask_for_language(
+                ask_for_manner(conversation_history, character), answer_language)
 
             if compare_models:
                 turn_id = self.begin_compare_turn(conversation_history, compare_models, gen_params)
@@ -2909,9 +2942,9 @@ class AppContext:
                     engines = self.talk_ctrl.voice_engine()['engines']
                 except Exception:  # noqa: BLE001
                     engines = []
-            return jsonify(backend_mode.health_payload(
+            return jsonify({'instance': INSTANCE, **backend_mode.health_payload(
                 mode='backend-only' if self.backend_only else 'studio',
-                version=_studio_version(), status=status, engines=engines, error=error))
+                version=_studio_version(), status=status, engines=engines, error=error)})
 
         @self.app.route('/v1/audio/voices', methods=['GET'])
         @self.app.route('/audio/voices', methods=['GET'])

@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// Sculpts the Studio's persona and writes src/python/ui/static/persona/bust.json.
+// Sculpts the Studio's persona and writes src/python/ui/static/persona/bust.json,
+// or its counterpart nova.json.
 //
-//   npm install --no-save delaunator@5 && node scripts/persona/build_bust.mjs
+//   npm install --no-save delaunator@5 && node scripts/persona/build_bust.mjs [bust|nova]
 //
 // The figure is original geometry: a bust described by signed-distance shapes,
 // sampled with irregular points and triangulated, so every triangle is one
@@ -12,41 +13,15 @@
 import { writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import Delaunator from 'delaunator';
+import { clamp, cone, dist, ell, shell, smax, smin, smooth } from './sculpt.mjs';
 
-const OUT = process.argv[2] || resolve(dirname(fileURLToPath(import.meta.url)),
-  '../../src/python/ui/static/persona/bust.json');
-
-// ---- small maths ----------------------------------------------------------
-let seed = 20261;
-const rnd = () => {                       // mulberry32: the same bust every build
-  seed = (seed + 0x6D2B79F5) | 0;
-  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-};
-const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
-const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
-const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
-const norm = (v) => { const l = Math.hypot(...v) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
-
-const smin = (a, b, k) => { const h = clamp(.5 + .5 * (b - a) / k, 0, 1); return b + (a - b) * h - k * h * (1 - h); };
-const smax = (a, b, k) => -smin(-a, -b, k);
-function ell(p, c, r) {
-  const x = p[0] - c[0], y = p[1] - c[1], z = p[2] - c[2];
-  const k0 = Math.hypot(x / r[0], y / r[1], z / r[2]);
-  const k1 = Math.hypot(x / r[0] ** 2, y / r[1] ** 2, z / r[2] ** 2);
-  return k1 < 1e-9 ? -Math.min(...r) : k0 * (k0 - 1) / k1;
-}
-function cone(p, a, b, ra, rb) {          // capsule with a linear radius
-  const ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], ap = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
-  const t = clamp((ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / (ab[0] ** 2 + ab[1] ** 2 + ab[2] ** 2), 0, 1);
-  return Math.hypot(ap[0] - ab[0] * t, ap[1] - ab[1] * t, ap[2] - ab[2] * t) - (ra + (rb - ra) * t);
-}
+const WHO = process.argv[2] || 'bust';
+const OUT = process.argv[3] || resolve(dirname(fileURLToPath(import.meta.url)),
+  `../../src/python/ui/static/persona/${WHO}.json`);
 
 // ---- the sculpt ------------------------------------------------------------
 // Units: the head is 2 tall. y = 0 is the eye line, +z faces the viewer.
-function skin(p) {
+function neatSkin(p) {
   const q = [Math.abs(p[0]), p[1], p[2]];
   let d = ell(q, [0, .26, -.12], [.655, .72, .79]);
   d = smin(d, ell(q, [0, -.24, .20], [.525, .70, .53]), .16);
@@ -65,7 +40,7 @@ function skin(p) {
   d = smin(d, cone(q, [.30, -.55, -.12], [.07, -1.62, .06], .075, .075), .12);  // neck tendon
   return d;
 }
-function hair(p) {
+function neatHair(p) {
   const [x, y, z] = p;
   let d = ell(p, [0, .29, -.18], [.715, .80, .85]);
   // A side-swept front: more volume on the figure's left, parted on the right.
@@ -77,8 +52,7 @@ function hair(p) {
   const line = .74 * y - .67 * z + .035 + .05 * smooth(.35, .70, Math.abs(x)) - .12 * x * smooth(.3, .7, y);
   return smax(d, -line, .03);
 }
-const headField = (p) => Math.min(skin(p), hair(p));
-function torsoField(p) {
+function neatTorso(p) {
   const q = [Math.abs(p[0]), p[1], p[2]];
   let d = ell(q, [0, -2.52, -.20], [1.02, .86, .49]);
   d = smin(d, cone(q, [0, -1.30, -.30], [.98, -1.83, -.28], .27, .23), .26);    // trapezius
@@ -89,59 +63,40 @@ function torsoField(p) {
   return d;
 }
 
-// Distance from `c` along unit `v` to the outside of the field.
-function cast(field, c, v) {
-  let t = 3.4;                            // march inwards: the outermost surface wins
-  for (let i = 0; i < 90; i++) {
-    const d = field([c[0] + v[0] * t, c[1] + v[1] * t, c[2] + v[2] * t]);
-    if (Math.abs(d) < 4e-4 || t < .02) break;
-    t -= d * .7;
+// A whole neck just under the skin, so no gap between shards shows through, and
+// a shirt collar that stands around it and folds over the shoulders.
+function neatNeck() {
+  const S = 14, V = 5, pts = [], tris = [];
+  for (let j = 0; j <= V; j++) for (let k = 0; k < S; k++) {
+    const uneven = Math.sin(j * 12.99 + k * 78.23), y = -.80 - j / V * .60 + (j && j < V ? .035 * uneven : 0);
+    const a = (k + (j % 2) * .5 + .16 * uneven) / S * 2 * Math.PI, r = .322 + .020 * (j / V) ** 2;
+    pts.push([Math.sin(a) * r, y, -.175 - .10 * (j / V) + Math.cos(a) * r]);
+    if (j < V) { const q = j * S + k, n = j * S + (k + 1) % S; tris.push(...(j % 2 ? [[q, q + S, n + S], [q, n + S, n]] : [[q, q + S, n], [n, q + S, n + S]])); }
   }
-  return [c[0] + v[0] * t, c[1] + v[1] * t, c[2] + v[2] * t];
+  return { region: 3, pts, tris };
+}
+function neatCollar() {
+  const U = 22, GAP = .004, ROWS = [[-.30, .000, .22], [0, .000, 0], [.12, .045, -.005], [.55, .115, .115], [1, .200, .235]];   // inside, fold, fall
+  const pts = [], tris = [], V = ROWS.length;
+  for (let i = 0; i <= U; i++) for (const [v, out, down] of ROWS) {
+    const a = GAP + (i / U) * (2 * Math.PI - 2 * GAP), front = (Math.cos(a) + 1) / 2, tip = Math.exp(-(((Math.min(a, 2 * Math.PI - a) - GAP) / .36) ** 2));
+    const r = .425 + out * (1 + .25 * tip), top = -1.10 - .25 * front ** 1.3;
+    let p = [Math.sin(a) * r + Math.sign(Math.sin(a)) * tip * Math.max(0, v) * .10, top - down * (1 + .75 * tip * (v > .5 ? 1 : 0)), -.205 + Math.cos(a) * r + .05 * front];
+    const away = [p[0], .12, p[2] + .24], l = Math.hypot(...away), lift = v <= 0 ? .012 : .035;
+    for (let k = 0; k < 60 && v >= 0 && Math.min(neatTorso(p), neatSkin(p)) < lift; k++) p = p.map((x, n) => x + away[n] / l * .008);
+    pts.push(p);
+  }
+  for (let i = 0; i < U; i++) for (let j = 0; j + 1 < V; j++) {
+    const q = i * V + j, n = q + V;
+    tris.push(...((i + j) % 2 ? [[q, n, q + 1], [q + 1, n, n + 1]] : [[q, n, n + 1], [q, n + 1, q + 1]]));
+  }
+  return { region: 7, pts, tris: tris.map(([a, b, c]) => [a, c, b]) };
 }
 
-// ---- irregular points, triangulated on the sphere of directions -------------
-function shell({ field, center, floor, fixed, spacing, tries, blocked = () => false, loops = [] }) {
-  const pts = fixed.map((f) => f.p), tags = fixed.map((f) => f.tag);
-  const gap = fixed.map((f) => f.gap);
-  const project = (v) => cast(field, center, v);
-  for (let i = 0; i < tries; i++) {
-    const u = rnd() * 2 - 1, a = rnd() * Math.PI * 2, s = Math.sqrt(1 - u * u);
-    const v = [s * Math.cos(a), u, s * Math.sin(a)];
-    if (v[1] < floor) continue;
-    const p = project(v), r = spacing(p);
-    let ok = !blocked(p);
-    for (let j = 0; j < pts.length && ok; j++) {
-      const near = j < gap.length ? gap[j] : Math.min(r, spacing(pts[j]));
-      if (dist(p, pts[j]) < near) ok = false;
-    }
-    if (ok) { pts.push(p); tags.push(''); }
-  }
-  // Stereographic projection from straight down keeps circles circles, so a
-  // flat Delaunay there is a Delaunay on the sphere of directions.
-  const flat = pts.map((p) => {
-    const v = norm([p[0] - center[0], p[1] - center[1], p[2] - center[2]]);
-    return [v[0] / (1 + v[1] + 1e-6), v[2] / (1 + v[1] + 1e-6)];
-  });
-  const t = Delaunator.from(flat).triangles, tris = [];
-  for (let i = 0; i < t.length; i += 3) tris.push([t[i], t[i + 1], t[i + 2]]);
-  for (const loop of loops) for (let i = 0; i < loop.length; i++) forceEdge(tris, loop[i], loop[(i + 1) % loop.length]);
-  return { pts, tags, tris };
-}
-// Delaunay does not promise the edges of a loop: swap the diagonal of the quad
-// that crosses a missing one.
-function forceEdge(tris, a, b) {
-  if (tris.some((t) => t.includes(a) && t.includes(b))) return;
-  for (const t of tris) {
-    if (!t.includes(a)) continue;
-    const cd = t.filter((i) => i !== a);
-    const u = tris.find((q) => q !== t && q.includes(b) && q.includes(cd[0]) && q.includes(cd[1]));
-    if (!u) continue;
-    t.splice(0, 3, a, cd[0], b); u.splice(0, 3, a, cd[1], b);
-    return;
-  }
-  console.warn('loop edge not found', a, b);
-}
+const NEAT = { skin: neatSkin, hair: neatHair, torso: neatTorso, shirt: true, parts: () => [neatNeck(), neatCollar()] };
+const shape = WHO === 'bust' ? NEAT : (await import(`./${WHO}.mjs`)).default(NEAT);
+const { skin, hair, torso: torsoField } = shape;
+const headField = (p) => Math.min(skin(p), hair(p));
 
 // ---- explicit loops ---------------------------------------------------------
 const HEAD_C = [0, -.12, 0];
@@ -239,7 +194,7 @@ torso.tris = torso.tris.filter((t) => t.reduce((s, i) => s + torso.pts[i][1], 0)
 
 // One vertex list. Regions: 0 skin, 1 hair, 2 lips, 3 neck, 4 body, 5 brow, 6 lid.
 const v = [], tag = [], tri = [], region = [];
-for (const [part, mesh] of [['head', head], ['torso', torso]]) {
+for (const [part, mesh] of [['head', head], ['torso', torso], ...(shape.parts?.() || []).map((m) => [m.region, { ...m, tags: m.pts.map(() => m.tag || '') }])]) {
   const base = v.length;
   mesh.pts.forEach((p, i) => { v.push(p); tag.push(mesh.tags[i]); });
   const c0 = part === 'head' ? HEAD_C : [0, -2.35, -.22];
@@ -249,10 +204,11 @@ for (const [part, mesh] of [['head', head], ['torso', torso]]) {
     const n = [(b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1]),
       (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]),
       (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])];
-    if (n[0] * (m[0] - c0[0]) + n[1] * (m[1] - c0[1]) + n[2] * (m[2] - c0[2]) < 0) t = [t[0], t[2], t[1]];
+    if (typeof part === 'string' && n[0] * (m[0] - c0[0]) + n[1] * (m[1] - c0[1]) + n[2] * (m[2] - c0[2]) < 0) t = [t[0], t[2], t[1]];
     const g = t.map((i) => mesh.tags[i]);
     let r = 0;
-    if (part === 'torso') r = 4;
+    if (typeof part === 'number') r = part;
+    else if (part === 'torso') r = 4;
     else if (g.every((s) => s.startsWith('lip:'))) r = 2;
     else if (g.every((s) => s.startsWith('eye:'))) r = 6;
     else if (g.every((s) => s.startsWith('brow'))) r = 5;
@@ -270,6 +226,8 @@ const out = {
   triangles: tri.flat(),
   region,
   mouth: { y: MY }, eye: { x: EX, y: EY },
+  ...(shape.shirt ? { shirt: true } : {}),
+  ...(shape.slim ? { slim: shape.slim, tones: shape.tones } : {}),
 };
 writeFileSync(OUT, JSON.stringify(out) + '\n');
 console.log(`${v.length} vertices, ${tri.length} shards -> ${OUT}`);

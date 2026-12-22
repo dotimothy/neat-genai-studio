@@ -1,7 +1,7 @@
 // What is said decides how it is acted. Run: node --test tests/js
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { GESTURES, MOODS, POSES, gestureFor, moodOf } from '../../src/python/ui/static/persona/gestures.js';
+import { GESTURES, MANNERS, MOODS, POSES, gestureFor, moodOf } from '../../src/python/ui/static/persona/gestures.js';
 
 test('every gesture uses poses that exist, and every pose is complete', () => {
   for (const [name, p] of Object.entries(POSES)) assert.ok(p.length === 15 && p.every(Number.isFinite), name);
@@ -31,4 +31,19 @@ test('a gesture is not repeated straight away', () => {
     for (let r = 0; r < 1; r += .1) assert.notEqual(gestureFor('', last, mood, () => r), last);
   }
   assert.notEqual(gestureFor('never', 'no', 'present'), 'no');
+});
+
+test('the butlers bow and stay composed', () => {
+  for (const who of ['butler', 'winifred']) {
+    assert.equal(gestureFor('Good evening!', '', 'excited', Math.random, who), 'bow');
+    for (const [mood, hands] of Object.entries(MANNERS[who].hands)) for (const h of hands) assert.ok(MOODS[mood] && GESTURES[h], h);
+    for (const h of Object.values(MANNERS[who].instead)) assert.ok(GESTURES[h], h);
+    for (let r = 0; r < 1; r += .05) assert.ok(!['jazz', 'cheer', 'shrug'].includes(gestureFor('Wonderful', '', 'excited', () => r, who)));
+  }
+});
+
+test('the hero greets with a fist to the sky', () => {
+  assert.equal(gestureFor('Hello there!', '', 'excited', Math.random, 'hero'), 'soar');
+  for (const [mood, hands] of Object.entries(MANNERS.hero.hands)) for (const h of hands) assert.ok(MOODS[mood] && GESTURES[h], h);
+  for (const h of Object.values(MANNERS.hero.instead)) assert.ok(GESTURES[h], h);
 });

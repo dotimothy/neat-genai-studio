@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# What this was started with, so that a restart from the web UI is a fresh start
+# (settings resolved below must not outlive a change of the config).
+RUN_ARGS=("$@")
+ORIGINAL_ENV=()
+while IFS= read -r -d '' _entry; do ORIGINAL_ENV+=("${_entry}"); done < <(env -0)
+RESTART_REQUESTED=0
+
 EXAMPLE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PYTHON_DIR="${EXAMPLE_DIR}/src/python"
 DEFAULT_APP_VENV="${EXAMPLE_DIR}/.venv"
@@ -934,7 +941,7 @@ cleanup() {
   cleanup_started=1
 
   trap - EXIT
-  trap '' INT TERM
+  trap '' INT TERM USR1
 
   step "Shutting down Neat GenAI Studio…"
   if [[ -n "${BROWSER_WAITER_PID}" ]]; then kill "${BROWSER_WAITER_PID}" 2>/dev/null || true; fi
@@ -972,6 +979,19 @@ cleanup() {
   stop_stale_rag_worker
   rm -f "${PID_FILE}" "${MODE_FILE}" "${URL_FILE}" "${SERVER_STATUS_FILE}"
   ok "Neat GenAI Studio stopped."
+  if [[ "${RESTART_REQUESTED}" == "1" ]]; then restart_self; fi
+}
+
+# Become a new instance: the same process, terminal and log, the same command
+# and environment. A browser that was opened for the first one is still there.
+restart_self() {
+  local arg args=()
+  for arg in ${RUN_ARGS[@]+"${RUN_ARGS[@]}"}; do
+    case "${arg}" in --open-browser|open) ;; *) args+=("${arg}") ;; esac
+  done
+  step "Restarting Neat GenAI Studio…"
+  trap - INT TERM HUP USR1     # ignored signals would stay ignored in the new instance
+  exec env -i "${ORIGINAL_ENV[@]}" OPEN_BROWSER=0 bash "${EXAMPLE_DIR}/run.sh" ${args[@]+"${args[@]}"}
 }
 
 # Refuse to start a second instance (checked before the EXIT trap so bailing out
@@ -1026,6 +1046,12 @@ fi
 # button (it SIGTERMs this process, which runs cleanup — same as `./run.sh stop`).
 export NEAT_RUN_PID="$$"
 export RUN_PID_FILE="${PID_FILE}"
+# The UI's "Restart" button sends USR1. It only does so when it is told that this
+# supervisor understands it: the signal would kill one that does not.
+if [[ "${CLI_MODE}" != "1" ]]; then
+  trap 'RESTART_REQUESTED=1; exit 0' USR1
+  export NEAT_RUN_CAN_RESTART=1
+fi
 
 # The model server reads its config with PyYAML, in the Neat environment. Installs made before
 # setup.sh checked for it (or a Neat environment rebuilt since) may not have it: add it once.

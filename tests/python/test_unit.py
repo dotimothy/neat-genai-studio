@@ -38,6 +38,8 @@ if str(TESTS_DIR) not in sys.path:
 from agent_view_suite import (  # noqa: E402,F401
     AgentPageTests,
     BustTests as AgentBustTests,
+    CastTests as AgentCastTests,
+    PersonTests as AgentPersonTests,
     LipSyncTests as AgentLipSyncTests,
 )
 from asr_switching_suite import (  # noqa: E402
@@ -119,6 +121,7 @@ from kokoro_suite import (  # noqa: E402,F401
     VoiceTests as KokoroVoiceTests,
     WorkerProcessTests as KokoroWorkerProcessTests,
 )
+from restart_suite import RestartTests, SplashTests  # noqa: E402,F401
 from voice_catalog_suite import (  # noqa: E402,F401
     test_catalog_has_simple_licenses_and_pinned_sources,
     test_catalog_rejects_blocked_license,

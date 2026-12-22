@@ -275,16 +275,24 @@ def ask_for_language(messages: list[dict], language: str) -> list[dict]:
         return messages
     name, own = LANGUAGES[language]
     label = name if name == own else f"{name} ({own})"
-    request = f"\n\n[Answer in {label}, unless another language is asked for.]"
+    return attach_request(messages, f"Answer in {label}, unless another language is asked for.")
+
+
+def attach_request(messages: list[dict], request: str) -> list[dict]:
+    """A copy of ``messages`` with a note to the model after the last question."""
+    last = next((i for i in range(len(messages) - 1, -1, -1) if messages[i].get("role") == "user"), None)
+    if last is None:
+        return messages
+    note = f"\n\n[{request}]"
     question = dict(messages[last])
     content = question.get("content")
     if isinstance(content, str):
-        question["content"] = content + request
+        question["content"] = content + note
     else:
         parts = [dict(part) for part in content or []]
         text = next((part for part in reversed(parts) if part.get("type") == "text"), None)
         if text is None:
             return messages
-        text["text"] = f"{text.get('text', '')}{request}"
+        text["text"] = f"{text.get('text', '')}{note}"
         question["content"] = parts
     return [*messages[:last], question, *messages[last + 1:]]

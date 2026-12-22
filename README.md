@@ -259,12 +259,22 @@ either press `Ctrl+C` in the terminal or use the **⏻ Shutdown** button in the
 sidebar. Both methods stop the UI and model server cleanly, just like
 `./run.sh stop`).
 
+**↻ Restart Studio**, in the sidebar and at the bottom of the Settings menu, stops both
+and starts them again on the board, for example after an update. The page waits, reopens
+and loads the same models again. It clears the chat for everyone who is connected, and
+works when the Studio was started with `./run.sh`.
+
 ### Agent view and chat view
 The web UI opens in the **agent view**: a persona made of the Neat mark's facets
 that listens, thinks and speaks its replies. **Agent | Chat** in the header
 switches to the text chat; the browser remembers the
 choice.
 
+- **The persona is the model.** With nothing loaded there are only loose shards adrift.
+  Loading a model closes Settings and pulls them together, chest first, in step with the
+  load's progress; the face completes and the eyes open when the model is ready.
+  Unloading the last model takes it apart again. If either fails, Settings reopens
+  with the reason.
 - **Go Live** keeps the conversation open: it listens, answers, and listens again
   until you press **End Live**. Talk over an answer to interrupt it. It relies on the
   browser's echo cancellation; with loud speakers, a headset works better.
@@ -272,10 +282,23 @@ choice.
   about once a second; words still in doubt are faint. The question itself is
   transcribed once more when you finish.
 - **To stop an answer**, press **Stop**, the red button in the message box, or **Esc**.
-- **It acts out the conversation**: it cups an ear to listen, thinks with a hand on its
-  chin (each reasoning token sends a spark through the seams), presents statements,
+- **It acts out the conversation**: it leans in to listen, looks away to think, now and then with a hand on
+  its chin (each reasoning token sends a spark through the seams), presents statements,
   gets curious with questions and excited with exclamations. A few English words have
   a gesture of their own ("first", "never", "hello"); see `gestures.js`.
+  **Settings → Appearance → Agent view: hand gestures** turns them off.
+- **Seven characters**: Neat (in a white SiMa.ai shirt) and Nova, made of shards;
+  Timothy and Tessa, realistic ones in a SiMa.ai polo; Whitmore and Winifred, butlers in
+  full livery; and SiMaSuperman, a caped hero with the mark on a chip across the chest.
+  Switch in **Settings → Appearance → Agent view: character**, or with the person
+  button at the top right of the stage. The browser remembers the choice. With
+  Supertonic, each speaks with a voice of its own in the agent view; the voice in
+  Settings is for the chat view. The butlers and the hero also have a manner of
+  speaking and gestures to match. Voices and manners are in
+  `src/python/ui/characters.py`, looks in `static/persona/looks.js`, and
+  `scripts/persona/` builds the sculpts.
+- **A splash screen** opens the Studio, and the character forms as it ends. Any key or a
+  tap skips it; **Settings → Appearance → Splash screen** turns it off.
 - **Type, or press the microphone and talk.** In the agent view the question is
   sent when you pause for about a second; pressing the microphone again sends it
   at once. The browser needs `https` (the default) to allow the microphone.

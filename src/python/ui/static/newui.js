@@ -612,6 +612,15 @@ function closeSettings() {
   stopSettingsCameraPreview();
   stopMicTest();
 }
+// In the agent view the persona forms as a model loads and comes apart as it
+// unloads: get Settings out of the way so that can be seen. True if it was open.
+function revealPersona() {
+  const modal = document.getElementById('settingsModal');
+  if (!document.body.classList.contains('agent-view') || _loadMirror.active
+      || !modal || modal.style.display !== 'flex') return false;
+  closeSettings();
+  return true;
+}
 function initSettingsModal() {
   const modal = document.getElementById('settingsModal');
   const open1 = document.getElementById('settingsButton');
@@ -989,6 +998,7 @@ window.onload = function () {
   initSolutions();
   initPlayground();
   initShutdownButton();
+  initRestart();
   initRagInspect();
   initVersionModal();
   hideRagControlsIfDisabled();
@@ -1901,6 +1911,8 @@ async function startProcessingInternal(resultMessage, textchat = null, waitForTr
   const compareModels = compareTargets();
   if (compareModels.length) formData.append('compareModels', JSON.stringify(compareModels));
   retireComparePicks();
+  // Who is on stage in the agent view: it brings its own voice and manner.
+  if (document.body.classList.contains('agent-view')) formData.append('character', document.getElementById('agentStage')?.dataset.character || '');
   formData.append('enableTts', compareModels.length ? false : isTtsEnabled());
   formData.append('maxTokens', getMaxTokens());
   formData.append('noThink', !getThinkingEnabled());   // disable reasoning when the toggle is off
@@ -4308,6 +4320,7 @@ function controlEnabled() {
 function setModelStatus(text, kind) {
   const el = document.getElementById('modelStatus');
   if (_loadMirror.active) mirrorLoadStatus(text, kind);
+  if (kind === 'loading') announce('progress', { text });
   if (!el) return;
   el.textContent = text || '';
   el.className = 'model-status' + (kind ? ' ' + kind : '');
@@ -5263,6 +5276,9 @@ async function unloadModel(name) {
   if (!name || _modelBusy) return;
   if (!window.confirm(`Unload "${name}" from the accelerator? You can load it again anytime.`)) return;
   _modelBusy = true;
+  const reopen = revealPersona();
+  let failed = false;
+  announce('model', { phase: 'unload', keep: loadedChatModels().some(m => m.name !== name) });
   updateManageButtons();
   // Same bar as a load. It fills against this model's measured unload time
   // once the board has timed one; before that it sweeps.
@@ -5281,6 +5297,7 @@ async function unloadModel(name) {
     setModelStatus(`Unloaded ${name}${secs}`, 'muted');
   } catch (err) {
     stopLoadTicker();
+    failed = true;
     setModelStatus(`Failed to unload ${name}: ${err.message}`, 'error');
   } finally {
     stopLoadTicker();
@@ -5288,6 +5305,8 @@ async function unloadModel(name) {
     _modelBusy = false;
     await refreshCatalog();
     if (typeof updateSelectedModelVisionState === 'function') updateSelectedModelVisionState();
+    announce('model', { phase: 'end', of: 'unload' });
+    if (failed && reopen) openSettings();   // the reason is written there
   }
 }
 
@@ -5299,6 +5318,9 @@ async function unloadAllModels() {
   const what = loaded.length === 1 ? `"${loaded[0].name}"` : `all ${loaded.length} models`;
   if (!window.confirm(`Unload ${what} from the accelerator? Speech-to-text stays loaded, and you can load them again anytime.`)) return;
   _modelBusy = true;
+  const reopen = revealPersona();
+  let trouble = false;
+  announce('model', { phase: 'unload' });
   updateManageButtons();
   // Fill against the measured unload times when every model has one.
   const times = loaded.map(m => m.estimatedUnloadS);
@@ -5317,12 +5339,14 @@ async function unloadAllModels() {
     const secs = (typeof data.unload_seconds === 'number' && data.unload_seconds > 0)
       ? ` in ${data.unload_seconds.toFixed(1)}s` : '';
     if (failed.length) {
+      trouble = true;
       setModelStatus(`Unloaded ${done.length}, but could not unload ${failed.join(', ')}`, 'error');
     } else {
       setModelStatus(`Unloaded ${done.length} model${done.length === 1 ? '' : 's'}${secs}`, 'muted');
     }
   } catch (err) {
     stopLoadTicker();
+    trouble = true;
     setModelStatus(`Failed to unload: ${err.message}`, 'error');
   } finally {
     stopLoadTicker();
@@ -5330,6 +5354,8 @@ async function unloadAllModels() {
     _modelBusy = false;
     await refreshCatalog();
     if (typeof updateSelectedModelVisionState === 'function') updateSelectedModelVisionState();
+    announce('model', { phase: 'end', of: 'unload' });
+    if (trouble && reopen) openSettings();   // the reason is written there
   }
 }
 
@@ -5676,6 +5702,9 @@ async function loadModelAndActivate(name) {
 
   _modelBusy = true;
   _pendingLoad = name;   // the list row shows "Loading…" for this model
+  const reopen = revealPersona();
+  let failed = false;
+  announce('model', { phase: 'load' });
   if (select) select.disabled = true;
   updateManageButtons();
   clearModelError();
@@ -5717,6 +5746,7 @@ async function loadModelAndActivate(name) {
     // loaded alongside others carries the conversation over, like a switch.
     if (resident.length - ev.length <= 0) newChat();
   } catch (err) {
+    failed = true;
     setModelStatus('Load failed — see details below', 'error');
     showModelError(name, err.message);
   } finally {
@@ -5731,6 +5761,8 @@ async function loadModelAndActivate(name) {
     if (select) select.value = name;
     updateManageButtons();
     if (typeof updateSelectedModelVisionState === 'function') updateSelectedModelVisionState();
+    announce('model', { phase: 'end', of: 'load' });
+    if (failed && reopen) openSettings();   // the reason is written there
   }
 }
 
@@ -5921,6 +5953,7 @@ function clearModelError() {
 // Model-load progress bar. Model load has no reliable percentage, so this is an
 // INDETERMINATE animated bar: setModelLoadBar('active') shows it, null hides it.
 function setModelLoadBar(state) {
+  if (typeof state === 'number') announce('progress', { pct: state });
   const bar = document.getElementById('modelLoadBar');
   const panel = document.getElementById('modelLoadProgress');
   if (!bar) return;
@@ -7131,6 +7164,53 @@ function initShutdownButton() {
     const overlay = document.getElementById('shutdownOverlay');
     if (overlay) overlay.style.display = 'flex';
   });
+}
+
+// GUI restart: run.sh stops both processes and starts itself again. This page
+// waits for the new instance, reloads, and has the same models loaded again.
+const RESTORE_KEY = 'studioRestoreModels';
+function initRestart() {
+  document.querySelectorAll('.js-restart').forEach((b) => b.addEventListener('click', restartStudio));
+  restoreModels();
+}
+async function restartStudio() {
+  if (!window.confirm('Restart the GenAI Studio?\n\nIt takes about a minute. The current chat is cleared, for everyone who is connected. Loaded models are loaded again.')) return;
+  const buttons = document.querySelectorAll('.js-restart'), overlay = document.getElementById('shutdownOverlay');
+  const say = (title, sub) => { overlay.querySelector('.shutdown-title').textContent = title; document.getElementById('shutdownSub').textContent = sub; };
+  const health = async () => { try { const r = await fetch('/health', { cache: 'no-store', signal: AbortSignal.timeout(6000) }); return r.ok ? await r.json() : null; } catch (e) { return null; } };
+  buttons.forEach((b) => { b.disabled = true; });
+  try {
+    const loaded = ((await health()) || {}).chat_models_loaded || [];
+    const resp = await fetch('/restart', { method: 'POST' });
+    const before = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(before.error || 'The Studio could not be restarted.');
+    try { window.speechSynthesis?.cancel(); } catch (e) { /* ignore */ }
+    sessionStorage.setItem(RESTORE_KEY, JSON.stringify([...loaded.filter((n) => n !== _activeChatModel), ...loaded.filter((n) => n === _activeChatModel)]));
+    overlay.querySelector('.shutdown-icon').textContent = '↻';
+    overlay.classList.add('is-restarting');
+    overlay.style.display = 'flex';
+    closeSettings();
+    const since = Date.now();
+    say('Restarting the Studio', 'Stopping…');
+    for (;;) {
+      await new Promise((r) => setTimeout(r, 1500));
+      const now = await health(), waited = Math.round((Date.now() - since) / 1000);
+      if (now && now.instance !== before.instance && now.ok) { say('Restarting the Studio', 'Ready. Opening…'); location.reload(); return; }
+      if (waited > 240) say('Still Not Back', 'This takes longer than usual. Look at the Studio on the board, or start it there with ./run.sh. This page keeps trying.');
+      else say('Restarting the Studio', `${now && now.instance === before.instance ? 'Stopping' : now ? 'Starting the Model Server' : 'Starting'}… ${waited} s`);
+    }
+  } catch (err) {
+    buttons.forEach((b) => { b.disabled = false; });
+    window.alert(err.message);
+  }
+}
+async function restoreModels() {
+  let names = [];
+  try { names = JSON.parse(sessionStorage.getItem(RESTORE_KEY) || '[]'); sessionStorage.removeItem(RESTORE_KEY); } catch (e) { /* nothing to restore */ }
+  if (!names.length) return;
+  const known = () => Array.from(document.getElementById('chatModelSelect')?.options || []).map((o) => o.value);
+  for (let i = 0; i < 60 && !known().includes(names.at(-1)); i++) await new Promise((r) => setTimeout(r, 500));
+  for (const name of names.slice(-Math.max(1, _maxResident))) if (known().includes(name)) await loadModelAndActivate(name);
 }
 
 // ---- Showcase: the Modalix + LLiMa story, embedded full-screen in-app ----
