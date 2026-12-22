@@ -10,3 +10,4 @@ config.local.yaml
 .neat-genai-server.status
 .local-certs/
 config.local.yaml.bak
+scripts/persona/node_modules

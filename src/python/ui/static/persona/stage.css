@@ -1,0 +1,140 @@
+/* The agent view. Everything here is scoped to body.agent-view (or to elements
+   that only exist for it), so the chat view keeps newui.css untouched. */
+
+.view-switch { display: inline-flex; padding: 3px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--border); }
+.view-switch button {
+  border: 0; border-radius: 7px; padding: 5px 12px; cursor: pointer; background: none;
+  color: var(--text-2); font: 600 12.5px/1.4 var(--ui-font);
+}
+.view-switch button:hover:not(:disabled) { color: var(--text); }
+.view-switch button[aria-pressed="true"] { background: var(--surface); color: var(--text); box-shadow: var(--shadow-sm); }
+.view-switch button:disabled { opacity: .45; cursor: not-allowed; }
+.view-switch button:focus-visible, .agent-mute:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.agent-stage, .agent-hello { display: none; }
+
+/* ---- layout: stage on the left, transcript beside it once there is one ---- */
+body.agent-view .chat-section {
+  --thread: 0px;
+  display: grid; padding: 0; gap: 0;
+  grid-template: minmax(0, 1fr) auto / minmax(0, 1fr) var(--thread);
+}
+body.agent-view .chat-section:has(.message) { --thread: clamp(340px, 36%, 560px); }
+body.agent-view .metrics-section { display: none; }
+
+body.agent-view .agent-stage {
+  display: block; grid-area: 1 / 1 / 3 / 2; position: relative; overflow: hidden; min-width: 0;
+  background:
+    radial-gradient(60% 46% at 50% 34%, color-mix(in srgb, var(--accent) 15%, transparent), transparent 72%),
+    var(--bg);
+}
+.agent-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.agent-star {
+  position: absolute; left: 50%; top: 35%; height: 68%; transform: translate(-50%, -50%);
+  opacity: .12; pointer-events: none; transition: opacity .8s ease;
+}
+.agent-stage[data-state="speaking"] .agent-star { opacity: .22; }
+.agent-stage[data-state="offline"] .agent-star { opacity: .06; }
+/* Captions sit on the figure's loose shards: fade those towards the page. */
+.agent-stage::after {
+  content: ""; position: absolute; inset: auto 0 0; height: 40%; pointer-events: none;
+  background: linear-gradient(to top, var(--bg) 34%, color-mix(in srgb, var(--bg) 70%, transparent) 62%, transparent);
+}
+
+/* ---- what it is doing ---- */
+.agent-side { position: absolute; z-index: 2; left: 22px; top: 20px; width: min(250px, 30%); }
+.agent-state { display: inline-flex; align-items: center; gap: 9px; font-size: 15px; font-weight: 600; color: var(--text); }
+.agent-state-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--ok); flex: none; }
+.agent-stage[data-state="offline"] .agent-state-dot { background: var(--text-3); }
+.agent-stage[data-state="listening"] .agent-state-dot { background: var(--err); }
+.agent-stage[data-state="thinking"] .agent-state-dot, .agent-stage[data-state="loading"] .agent-state-dot { background: var(--warn); }
+.agent-stage[data-state="speaking"] .agent-state-dot { background: var(--accent); }
+.agent-stage:is([data-state="listening"], [data-state="thinking"], [data-state="loading"], [data-state="speaking"]) .agent-state-dot { animation: agent-pulse 1.2s ease-in-out infinite; }
+@keyframes agent-pulse { 50% { opacity: .35; } }
+
+.agent-trail { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 11px; }
+.agent-step { display: grid; grid-template-columns: 9px 1fr; column-gap: 9px; font-size: 13px; line-height: 1.4; color: var(--text); animation: fade-in .25s ease both; }
+.agent-step-mark { width: 9px; height: 9px; margin-top: 5px; background: var(--accent); clip-path: polygon(50% 0, 62% 38%, 100% 50%, 62% 62%, 50% 100%, 38% 62%, 0 50%, 38% 38%); }
+.agent-step.is-busy .agent-step-mark { background: var(--warn); animation: agent-pulse 1.2s ease-in-out infinite; }
+.agent-step.is-failed .agent-step-mark { background: var(--err); }
+.agent-step.is-done .agent-step-label { color: var(--text-2); }
+.agent-step-detail {
+  grid-column: 2; font-size: 12px; color: var(--text-3); font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden;
+}
+.agent-step-detail:empty { display: none; }
+
+.agent-mute {
+  position: absolute; z-index: 2; right: 18px; top: 16px; width: 38px; height: 38px; border-radius: 10px;
+  display: grid; place-items: center; cursor: pointer; color: var(--text-2);
+  background: color-mix(in srgb, var(--surface) 80%, transparent); border: 1px solid var(--border);
+}
+.agent-mute:hover { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, var(--border)); }
+.agent-mute .agent-mute-off, .agent-mute[aria-pressed="true"] .agent-mute-on { display: none; }
+.agent-mute[aria-pressed="true"] .agent-mute-off { display: inline; }
+.agent-mute[aria-pressed="true"] { color: var(--err); }
+
+/* ---- what it is saying ---- */
+.agent-voice {
+  position: absolute; z-index: 2; left: 50%; bottom: 104px; transform: translateX(-50%);
+  width: min(680px, calc(100% - 40px)); display: grid; justify-items: center; gap: 12px; pointer-events: none;
+}
+.agent-caption {
+  margin: 0; text-align: center; text-wrap: balance; font-size: 21px; line-height: 1.42; font-weight: 600;
+  color: color-mix(in srgb, var(--text) 45%, transparent);
+  max-height: 7.1em; overflow: hidden;
+}
+.agent-caption .said { color: var(--text); transition: color .12s linear; }
+.agent-wave { width: min(420px, 80%); height: 30px; opacity: 0; transition: opacity .25s ease; }
+.agent-stage:is([data-state="speaking"], [data-state="listening"]) .agent-wave { opacity: 1; }
+
+/* ---- composer and stop, over the stage ---- */
+body.agent-view .chat-input { grid-area: 2 / 1; z-index: 3; justify-self: center; width: min(720px, calc(100% - 36px)); margin: 0 0 22px; }
+body.agent-view #recordButton:not(:disabled):not(.recording) { background: var(--accent-weak); }
+body.agent-view .chat-abort-button {
+  position: relative; left: auto; bottom: auto; transform: none; z-index: 4;
+  grid-area: 1 / 1; align-self: start; justify-self: center; margin-top: 18px;
+}
+
+/* ---- transcript ---- */
+body.agent-view .chat-messages { grid-area: 1 / 2 / 3 / 3; padding: 20px 18px; border-left: 1px solid var(--border); background: color-mix(in srgb, var(--surface) 50%, var(--bg)); }
+body.agent-view .message { max-width: 96%; }
+
+/* Before the first message: the greeting stands on the stage, no transcript. */
+body.agent-view .chat-section:not(:has(.message)) .chat-messages {
+  grid-area: 1 / 1; align-self: end; z-index: 3; padding: 0 18px 18px; border: 0; background: none; overflow: visible;
+}
+body.agent-view .chat-empty { padding: 0; margin: 0 auto; gap: 14px; }
+body.agent-view :is(.chat-empty-hero, .chat-empty-powered, .chat-empty-sub) { display: none; }
+body.agent-view .agent-hello { display: block; order: -1; margin: 0; font-size: 23px; line-height: 1.35; font-weight: 600; text-wrap: balance; }
+body.agent-view .suggest-row { margin: 0; }
+/* A turn has begun: the greeting makes way for the caption and waveform. */
+body.agent-view .chat-section:has(.agent-stage:is([data-state="listening"], [data-state="thinking"], [data-state="speaking"])) .chat-empty { visibility: hidden; animation: none; }
+
+@media (max-width: 1100px) { .agent-side { width: 190px; left: 16px; } .agent-caption { font-size: 18px; } }
+
+@media (max-width: 760px) {
+  .view-switch button { padding: 7px 10px; }
+  body.agent-view .chat-section:has(.message) { --thread: 0px; grid-template: 44% minmax(0, 1fr) auto / minmax(0, 1fr); }
+  body.agent-view .chat-section:has(.message) .agent-stage { grid-area: 1 / 1; }
+  body.agent-view .chat-section:has(.message) .chat-messages { grid-area: 2 / 1; border: 0; border-top: 1px solid var(--border); padding: 14px 12px; }
+  body.agent-view .chat-section:has(.message) .chat-input { grid-area: 3 / 1; margin: 10px 0 12px; }
+  body.agent-view .chat-section:has(.message) .agent-voice { bottom: 10px; }
+  .agent-side { left: 14px; top: 12px; }
+  .agent-trail { display: none; }
+  .agent-caption { font-size: 15px; max-height: 4.3em; }
+  .agent-wave { height: 20px; }
+  .agent-mute { right: 12px; top: 10px; width: 44px; height: 44px; }
+  body.agent-view .agent-hello { font-size: 19px; }
+}
+@media (max-width: 480px) {
+  /* Every header button has to fit: the switch shows only the other view. */
+  .app-header { padding: 0 10px; gap: 6px; }
+  .app-header .brand-text { display: none; }
+  .app-header .header-actions { gap: 4px; }
+  .app-header .header-icon-btn { width: 37px; height: 40px; }
+  .view-switch { padding: 0; }
+  .view-switch button { padding: 9px 7px; font-size: 12px; color: var(--accent); }
+  .view-switch button[aria-pressed="true"] { display: none; }
+}
+@media (max-width: 380px) { .app-header .brand { display: none; } .app-header { justify-content: center; } }

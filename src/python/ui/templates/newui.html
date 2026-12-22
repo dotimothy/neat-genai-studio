@@ -21,9 +21,17 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='vendor/katex.min.css') }}">
   <script src="{{ url_for('static', filename='vendor/katex.min.js') }}"></script>
   <script src="{{ url_for('static', filename='vendor/marked-katex.umd.js') }}"></script>
+  <!-- The agent view: the persona is drawn with a local three.js -->
+  <link rel="stylesheet" href="{{ url_for('static', filename='persona/stage.css') }}">
+  <script type="importmap">{"imports": {"three": "{{ url_for('static', filename='vendor/three/three.module.min.js') }}"}}</script>
 </head>
 
 <body class="spectrum-accents{% if llm_only %} llm-only{% endif %}">
+
+  <script>
+    // Before first paint, so the page does not flash from one view to the other.
+    if (localStorage.getItem('studioView') !== 'chat') document.body.classList.add('agent-view');
+  </script>
 
   <div id="mainDashboard" class="dashboard">
 
@@ -37,6 +45,10 @@
         </div>
       </div>
       <div class="header-actions">
+        <div class="view-switch" role="group" aria-label="View">
+          <button id="viewAgent" type="button" aria-pressed="true" title="Talk with the persona">Agent</button>
+          <button id="viewChat" type="button" aria-pressed="false" title="Text chat with full metrics">Chat</button>
+        </div>
         <button type="button" class="model-name-pill header-pill" id="headerModelPill" title="Active model"
           aria-haspopup="menu" aria-expanded="false" style="display: none;">
           <span class="header-pill-dot"></span>
@@ -106,6 +118,30 @@
       <!-- Chat main -->
       <main id="chatSection" class="chat-section">
 
+        <!-- Agent view: the persona speaks the reply; its lips follow the
+             waveform the speech engine synthesized (static/persona/). -->
+        <section id="agentStage" class="agent-stage" aria-label="Neat, the Studio's persona" data-state="offline">
+          <svg class="agent-star" viewBox="0 0 100 100" aria-hidden="true">
+            <polygon points="50,0 40,50 50,50" fill="#C0E8DB"/><polygon points="50,0 50,50 60,50" fill="#2A9C4F"/>
+            <polygon points="0,50 50,40 50,50" fill="#5998DD"/><polygon points="0,50 50,50 50,60" fill="#1c3a4a"/>
+            <polygon points="100,50 50,40 50,50" fill="#A4CC2D"/><polygon points="100,50 50,50 50,60" fill="#1c3a4a"/>
+            <polygon points="50,100 40,50 50,50" fill="#D1CEE6"/><polygon points="50,100 50,50 60,50" fill="#D26728"/>
+          </svg>
+          <canvas id="agentCanvas" class="agent-canvas" aria-hidden="true"></canvas>
+          <div class="agent-side">
+            <div id="agentState" class="agent-state" role="status"><span class="agent-state-dot" aria-hidden="true"></span><span id="agentStateText">Waking up</span></div>
+            <ol id="agentTrail" class="agent-trail" aria-label="What the agent is doing"></ol>
+          </div>
+          <button id="agentMute" class="agent-mute" type="button" aria-pressed="false">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 9.5v5h3.5L12 19V5L7.5 9.5z"/><path class="agent-mute-on" d="M15.5 9a4.2 4.2 0 010 6M18 6.5a7.8 7.8 0 010 11"/><path class="agent-mute-off" d="M16 9.5l5 5M21 9.5l-5 5"/></svg>
+          </button>
+          <div class="agent-voice">
+            <p id="agentCaption" class="agent-caption"></p>
+            <canvas id="agentWave" class="agent-wave" aria-hidden="true"></canvas>
+          </div>
+        </section>
+
         <!-- Grouped by pipeline stage — your voice in, the model's answer, its
              voice out — so each number reads against the step that produced it. -->
         <div id="metricsSection" class="metrics-section">
@@ -147,6 +183,7 @@
 
         <div id="chatMessages" class="chat-messages">
           <div class="chat-empty">
+            <p class="agent-hello">Hi, I’m Neat. Ask me anything, out loud or typed.</p>
             <div class="chat-empty-hero">
               <img class="chat-empty-logo js-themed-logo" src="{{ url_for('static', filename='icons/logo_bright.png') }}" alt="SiMa.ai">
               <h1 class="chat-empty-title">Chat with On-Device AI</h1>
@@ -964,6 +1001,7 @@
     });
   </script>
   <script src="{{ url_for('static', filename='newui.js') }}"></script>
+  <script type="module" src="{{ url_for('static', filename='persona/stage.js') }}"></script>
   <script src="{{ url_for('static', filename='socket.io.min.js') }}"></script>
 </body>
 

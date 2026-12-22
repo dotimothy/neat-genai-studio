@@ -25,6 +25,13 @@ let audioTracks = [];
 let recordedChunks = [];
 
 const socket = io('/');
+
+// Tell the agent view (static/persona/stage.js) what the conversation is doing.
+// Nobody has to be listening: the chat does not depend on it.
+function announce(type, detail = {}) {
+  window.dispatchEvent(new CustomEvent('studio:' + type, { detail }));
+}
+
 const audioQueue = [];
 let isPlaying = false;
 let currentAudioContext = null;
@@ -574,7 +581,9 @@ function initRailResizer() {
   // Restore saved layout.
   const savedW = parseInt(localStorage.getItem('studioRailWidth'), 10);
   if (Number.isFinite(savedW)) applyWidth(savedW, false);
-  if (localStorage.getItem('studioRailCollapsed') === '1') setCollapsed(true, false);
+  // The agent view needs the width, so there the rail starts closed.
+  const savedCollapsed = localStorage.getItem('studioRailCollapsed');
+  if (savedCollapsed === '1' || (savedCollapsed === null && document.body.classList.contains('agent-view'))) setCollapsed(true, false);
 
   let dragging = false;
   const move = (e) => {
@@ -1055,8 +1064,9 @@ function startRecording() {
       console.error('MediaRecorder encountered an error:', event.error);
     };
 
-    mediaRecorder.onstop = saveRecording;
+    mediaRecorder.onstop = () => { announce('recording', { on: false }); saveRecording(); };
     mediaRecorder.start();
+    announce('recording', { on: true, stream: audioStream });
     console.log('Recording started with MIME type:', mimeType);
   } catch (error) {
     console.error('Failed to start recording:', error.message);
@@ -1344,6 +1354,7 @@ function newChat() {
 
   // Hide abort button if visible
   hideAbortButton();
+  announce('newchat');
 }
 
 // Export the current conversation to a downloaded .log file — fully client-side.
@@ -1436,6 +1447,7 @@ function abortResponse() {
   // subsequent sends. Otherwise a fast second request can start before this
   // stop finishes, and the late stop then clears the new response's TTS queue.
   stopAudio();
+  announce('end', { stopped: true });
   enqueueRequest(() => stop(false));
 
   // Remove speaking indicator from current assistant message
@@ -1516,8 +1528,18 @@ function initializeUtteranceSpeedControl() {
 function captureAndAnimateSnap(textchat = null) {
   const includeImageCheckbox = document.getElementById('toggleImagePrompt');
 
+  // Image mode with nothing to show (no upload, no running camera): a question
+  // goes out as text instead of carrying a blank frame.
+  const uploaded = document.getElementById('imageOverlay');
+  const hasFrame = (uploaded && uploaded.style.display === 'block') || cameraPreview.videoWidth > 0;
+  const textOnly = !hasFrame && (!!textchat || !!audioBlob);
+  if (textOnly) {
+    snapAnimation.removeAttribute('src');
+    lastCapturedImageDataUrl = null;
+  }
+
   // 1. Handle cases where no image is needed (early exit)
-  if (isLlmOnlyMode() || !includeImageCheckbox.checked) {
+  if (isLlmOnlyMode() || !includeImageCheckbox.checked || textOnly) {
     // Clear previous messages if in single-shot mode (BEFORE adding new message)
     clearIfSingleShotMode();
     if (textchat) {
@@ -1723,6 +1745,7 @@ async function startProcessingInternal(resultMessage, textchat = null, waitForTr
       const data = await response.json();
       if (response.status === 409 && data && data.code === 'model-not-loaded') {
         handleModelNotLoaded(data);
+        announce('fail', { message: 'The model is no longer loaded' });
         return;
       }
       if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
@@ -1737,8 +1760,10 @@ async function startProcessingInternal(resultMessage, textchat = null, waitForTr
         const message = data.message || 'No speech detected. Please try again.';
         if (typeof isVisionOpen === 'function' && isVisionOpen()) setVisionAskHint(message);
         addChatMessage(message, false, false);
+        announce('fail', { message: 'No clear speech' });
         return;
       }
+      announce('recall', { used: !!data.rag_used, hits: data.rag_hits || 0 });
       const ragStatus = document.getElementById("ragStatus");
       if (isRagEnabled() && ragStatus) {
         ragStatus.textContent = data.rag_used
@@ -1751,11 +1776,21 @@ async function startProcessingInternal(resultMessage, textchat = null, waitForTr
     } catch (error) {
       activeGeneration = false;
       console.error('Error uploading files:', error);
+      announce('fail', { message: error.message });
       displayResult('Error processing request', 'static/sample_audio.wav');
     }
   };
 
   const includeImageCheckbox = document.getElementById('toggleImagePrompt');
+  // Side-by-side answers are written, not spoken, and have their own display.
+  if (!compareModels.length) {
+    announce('turn', {
+      voice: waitForTranscription,
+      image: !!(includeImageCheckbox && includeImageCheckbox.checked && snapAnimation.src),
+      recall: !!(isRagEnabled() && searchRag && searchRag.checked),
+      model: _lastRequestModel,
+    });
+  }
   const languageSelect = document.getElementById('languageSelect');
   const selectedLanguage = languageSelect ? languageSelect.value : 'en';
 
@@ -1771,6 +1806,7 @@ async function startProcessingInternal(resultMessage, textchat = null, waitForTr
     } catch (error) {
       activeGeneration = false;
       console.error('Error preparing image blob:', error);
+      announce('fail', { message: 'The image could not be read' });
       displayResult('Error preparing image', 'static/sample_audio.wav');
     }
   } else {
@@ -1780,6 +1816,7 @@ async function startProcessingInternal(resultMessage, textchat = null, waitForTr
 
 // Brutally clean up all global audio handles
 function stopAudio() {
+  announce('silence');
   audioEpoch++;                       // invalidate every in-flight / queued audio task
   shouldPlayAudio = false;
   // A late text 'update' must not flip audio back on for the aborted turn.
@@ -1944,9 +1981,16 @@ function speakBrowserTts(text, lang) {
     }
     const container = (typeof ttsAnswerContainer === 'function') ? ttsAnswerContainer() : null;
     if (container) setTtsHighlight(container, text);
+    announce('utterance', { text, phase: 'start' });
   };
-  u.onend = () => { if (myEpoch === audioEpoch) clearTtsHighlight(); };
-  u.onerror = () => { if (myEpoch === audioEpoch) clearTtsHighlight(); };
+  u.onboundary = (e) => { if (myEpoch === audioEpoch) announce('utterance', { phase: 'word', at: e.charIndex }); };
+  const finished = () => {
+    if (myEpoch !== audioEpoch) return;
+    clearTtsHighlight();
+    announce('utterance', { phase: 'end' });
+  };
+  u.onend = finished;
+  u.onerror = finished;
   try { window.speechSynthesis.speak(u); } catch (e) { console.warn('speechSynthesis.speak failed', e); }
 }
 
@@ -2267,6 +2311,7 @@ socket.on('audio_chunk', (data) => {
   // uttered when this chunk actually starts playing.
   // Don't override shouldPlayAudio - respect abort state
   audioQueue.push({ audio: audioData, text: text || '' });
+  announce('voice');
   processAudioQueue();
 });
 
@@ -2275,7 +2320,7 @@ socket.on('system_audio', (data) => {
   const audioData = data.audio;
   if (!audioData) return;
   // Play system audio immediately, bypassing panel3 checks
-  processSystemAudioOnce(audioData);
+  processSystemAudioOnce(audioData, data.text || '');
 });
 
 // Handle standalone 'tps' event
@@ -2369,6 +2414,8 @@ function handleTextUpdate(data) {
     }
     setMarkdownThrottled(answerEl, parts.answer);
 
+    announce('token', { thinking: parts.present && !parts.closed });
+
     // Live output-token counter (thinking is counted in the block above).
     setMessageTokens(msg, msg._outTokens || 0);
 
@@ -2425,6 +2472,7 @@ function displayTranscribedQuery(payload) {
   if (!text) return;
 
   updateAsrMetrics(metadata);
+  announce('heard', { text });
 
   // Display transcribed text as a user message in the chat interface
   // Check if image should be included with transcribed audio
@@ -2457,6 +2505,7 @@ function handleTranscriptionTimeUpdate(data) {
 
 socket.on('update', handleTextUpdate);
 socket.on('generation_error', (data) => {
+  announce('fail', { message: 'The reply failed' });
   const assistantMessages = chatMessages.querySelectorAll('.message.assistant');
   const currentAssistantMessage = assistantMessages[assistantMessages.length - 1];
   if (currentAssistantMessage) {
@@ -2485,6 +2534,7 @@ socket.on('end', (data) => {
   receivedEndSignal = true;
   activeGeneration = false;
   pendingNewGenerationAudio = false;
+  announce('end');
 
   // Remove speaking indicator from current assistant message
   const assistantMessages = chatMessages.querySelectorAll('.message.assistant');
@@ -2644,6 +2694,8 @@ async function processAudioQueue() {
     const startAt = Math.max(currentAudioContext.currentTime, nextStartTime);
     source.start(startAt);
     nextStartTime = startAt + audioBuffer.duration;
+    // The persona's lips follow these samples on the same clock.
+    announce('speech', { buffer: audioBuffer, at: startAt, context: currentAudioContext, text: chunkText });
 
     // Highlight when this scheduled chunk actually starts, not while an earlier
     // sentence is still playing.
@@ -2707,7 +2759,7 @@ async function ensureAudioContext() {
   }
 }
 
-async function processSystemAudioOnce(data) {
+async function processSystemAudioOnce(data, text = '') {
   try {
     const blob = new Blob([data], { type: 'audio/wav' });
     const arrayBuffer = await blob.arrayBuffer();
@@ -2722,6 +2774,7 @@ async function processSystemAudioOnce(data) {
     const startAt = Math.max(currentAudioContext.currentTime, nextStartTime);
     source.start(startAt);
     nextStartTime = startAt + audioBuffer.duration;
+    announce('speech', { buffer: audioBuffer, at: startAt, context: currentAudioContext, text });
     source.onended = () => {
       scheduledSources = scheduledSources.filter(s => s !== source);
       try { source.disconnect(); } catch (e) { /* already disconnected by stopAudio */ }

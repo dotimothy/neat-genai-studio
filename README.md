@@ -28,6 +28,7 @@ The Studio starts without a chat model loaded. From the web interface you can:
 - find compatible models already on the device
 - download models from the supported Hugging Face accounts when the device is online
 - load language or vision-language models without restarting the Studio: one at a time by default, or several side by side
+- talk with an on-screen persona that speaks each reply as it is written, or switch to the text chat
 - chat with text, uploaded images, a browser camera, or a camera attached to the board
 - transcribe speech with Whisper, speak replies with the installed voices, and search local documents with RAG
 
@@ -35,6 +36,9 @@ The interface and its fonts and JavaScript libraries run locally. Internet acces
 
 ## Preview
 All captures below come from a Modalix DevKit running the Studio, with `gemma-4-E2B-it-GPTQ-a16w4` loaded.
+
+<p align="center"><img src="docs/media/agent.png" alt="The agent view: a bust made of coloured shards speaking a reply, with the caption and waveform below it, the steps of the turn on the left and the transcript on the right" width="900"></p>
+<p align="center"><em>The agent view. The other captures show the chat view.</em></p>
 
 <table>
   <tr>
@@ -248,6 +252,31 @@ Face with their download size and the NVMe free space remaining. When you're don
 either press `Ctrl+C` in the terminal or use the **⏻ Shutdown** button in the
 sidebar. Both methods stop the UI and model server cleanly, just like
 `./run.sh stop`).
+
+### Agent view and chat view
+The web UI opens in the **agent view**: a persona made of the Neat mark's facets
+that listens, thinks and speaks its replies. **Agent | Chat** in the header
+switches to the text chat with the full metrics; the browser remembers the
+choice.
+
+- **Type, or press the microphone and talk.** In the agent view the question is
+  sent when you pause for about a second; pressing the microphone again sends it
+  at once. The browser needs `https` (the default) to allow the microphone.
+- **The lips follow the synthesized sound.** Each chunk of audio from the board is
+  analysed before it plays: loudness, the first two formants, hiss and short dips
+  become the jaw, lip width and rounding, teeth and closed lips. The same waveform
+  is drawn under the caption. Works with every server voice (Supertonic, piper-plus,
+  piper-tts). The **Browser** voice gives the page no audio samples, so with it the
+  lips only keep time.
+- **The list on the left is what the Studio did for this turn**: transcribed the
+  question, looked at the image, searched your documents, reasoned, wrote, spoke,
+  each with its measured time or rate.
+- The speaker button turns the voice off; **Stop** interrupts, and so does sending
+  another message.
+
+The view needs WebGL and lowers its resolution on slow GPUs. Without WebGL the
+Studio shows the chat view. With the system's *reduce motion* setting on, the
+persona stays almost still and only the face moves.
 
 ### Terminal chat (CLI)
 Prefer the terminal? `--cli` starts the model server (clearing stale processes
@@ -1152,6 +1181,7 @@ Then test the browser UI:
 - RAG helper: `src/python/rag/create_db.py`, `src/python/rag/vectordb.py`, `src/python/rag/vectordb_worker.py`
 - RAG sample document: `src/common/rag/neat.md`
 - UI assets: `src/python/ui/templates/`, `src/python/ui/static/` (including `static/vendor/` and `static/fonts/`), `src/python/ui/assets/`
+- Agent view: `src/python/ui/static/persona/` (`lipsync.js` waveform to mouth shapes, `persona.js` the three.js figure, `stage.js` page wiring); `scripts/persona/build_bust.mjs` regenerates the figure. three.js 0.188.0 (MIT) is vendored in `static/vendor/three/`, bundled from the npm package with `esbuild three/build/three.module.js --bundle --format=esm --minify`
 - TLS certificates: generated at runtime under `.local-certs/` at the app root
 - SiMaSentry Solutions harnesses (vendored from `apps-llima-harnesses`): `src/python/ui/harnesses/`
 - Manual API scripts: `src/python/ui/apitest/`

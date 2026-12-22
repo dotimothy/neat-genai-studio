@@ -35,6 +35,11 @@ TESTS_DIR = Path(__file__).resolve().parent
 if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
 
+from agent_view_suite import (  # noqa: E402,F401
+    AgentPageTests,
+    BustTests as AgentBustTests,
+    LipSyncTests as AgentLipSyncTests,
+)
 from asr_switching_suite import (  # noqa: E402
     AsrSwitchingTests,
     AsrWarmupBehaviourTests,

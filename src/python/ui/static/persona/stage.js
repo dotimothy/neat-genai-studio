@@ -1,0 +1,345 @@
+/* The agent view: the persona, what it is doing, and what it is saying.
+ *
+ * newui.js runs the conversation and announces what happens as `studio:*`
+ * events on window; this module only listens, so the chat works the same with
+ * or without it. Every step in the trail stands for something the Studio did.
+ */
+import { analyzeSpeech, sampleSpeech, waveformPeaks } from './lipsync.js';
+
+const $ = (id) => document.getElementById(id);
+const VIEW_KEY = 'studioView';
+const stage = $('agentStage');
+const caption = $('agentCaption'), wave = $('agentWave'), trail = $('agentTrail');
+const stateEl = $('agentState'), stateText = $('agentStateText'), mute = $('agentMute');
+
+let persona = null, starting = null, broken = false;
+
+// ---- speech: chunks queued on the audio clock -------------------------------
+/** Consecutive chunks of one sentence share a caption. */
+let lines = [];            // [{text, chunks:[{track, peaks, at, end}], voice}]
+let clock = null;          // the AudioContext playing them
+let browserLine = null;    // {text, since, at}: the browser's own voice, no waveform
+let secondsPerChar = 0.066;
+const shape = {};
+const SILENT = { open: 0, wide: 0, round: 0, teeth: 0, press: 0, level: 0 };
+
+function audibleTime() {
+  if (!clock) return 0;
+  return clock.currentTime - (clock.outputLatency || clock.baseLatency || 0);
+}
+function onSpeech({ buffer, at, context, text }) {
+  voiceDue = -1e9;
+  if (!inAgentView()) return;
+  clock = context;
+  const pcm = buffer.getChannelData(0);
+  const chunk = { track: analyzeSpeech(pcm, buffer.sampleRate), peaks: waveformPeaks(pcm, 96), at, end: at + buffer.duration };
+  const last = lines[lines.length - 1];
+  if (last && last.text === text && chunk.at - last.chunks[last.chunks.length - 1].end < .5) last.chunks.push(chunk);
+  else lines.push({ text: text || '', chunks: [chunk] });
+}
+/** What is audible right now: {line, chunk, done: share of the line spoken}. */
+function nowSpeaking() {
+  const t = audibleTime();
+  while (lines.length && lines[0].chunks[lines[0].chunks.length - 1].end < t - .4) {
+    const l = lines.shift(), spent = l.chunks.reduce((s, c) => s + c.end - c.at, 0);
+    if (l.text.length > 20) secondsPerChar = secondsPerChar * .6 + (spent / l.text.length) * .4;
+  }
+  for (const line of lines) {
+    let before = 0, total = 0;
+    for (const c of line.chunks) total += c.end - c.at;
+    // More of the sentence may still be on its way from the engine.
+    if (line === lines[lines.length - 1]) total = Math.max(total, line.text.length * secondsPerChar * .8);
+    for (const c of line.chunks) {
+      if (t >= c.at && t < c.end) {
+        sampleSpeech(c.track, t - c.at, shape);
+        return { line, chunk: c, at: (t - c.at) / (c.end - c.at), done: (before + shape.spoken * (c.end - c.at)) / total };
+      }
+      before += c.end - c.at;
+    }
+  }
+  return null;
+}
+const pendingSpeech = () => browserLine || (lines.length > 0 && lines[lines.length - 1].chunks.at(-1).end > audibleTime());
+
+/** The browser's own voice gives no samples, so its lips can only keep time. */
+function browserShape() {
+  const t = (performance.now() - browserLine.since) / 1000, beat = Math.max(0, Math.sin(t * 27)) ** .7;
+  const slow = .5 + .5 * Math.sin(t * 5.3);
+  return { open: beat * (.35 + .4 * slow), wide: (1 - slow) * .5 * beat, round: slow * .3 * beat, teeth: 0, press: 0, level: beat * .7 };
+}
+function mouthNow() {
+  if (browserLine) return browserShape();
+  return nowSpeaking() ? shape : SILENT;
+}
+
+// ---- caption and waveform -----------------------------------------------------
+let shownLine = null, words = [];
+function showCaption(line, done) {
+  if (line !== shownLine) {
+    shownLine = line; words = [];
+    caption.textContent = '';
+    let chars = 0;
+    // Languages written without spaces are paced by character.
+    const parts = /\s/.test(line.text.trim()) ? line.text.split(/(\s+)/) : Array.from(line.text);
+    for (const part of parts) {
+      if (!part) continue;
+      if (/^\s+$/.test(part)) { caption.append(' '); chars += part.length; continue; }
+      const el = document.createElement('span');
+      el.textContent = part;
+      words.push({ el, at: chars / line.text.length });
+      chars += part.length;
+      caption.append(el);
+    }
+  }
+  for (const w of words) w.el.classList.toggle('said', done > w.at);
+}
+function clearCaption() { if (shownLine) { shownLine = null; words = []; caption.textContent = ''; } }
+
+const HINT = { text: 'Go ahead. I’ll answer when you pause.' };
+const micTrace = new Float32Array(96);
+function drawWave(speech) {
+  const g = wave.getContext('2d'), ratio = Math.min(2, devicePixelRatio || 1);
+  const w = wave.clientWidth, h = wave.clientHeight;
+  if (!w) return;
+  if (wave.width !== Math.round(w * ratio)) { wave.width = Math.round(w * ratio); wave.height = Math.round(h * ratio); }
+  g.setTransform(ratio, 0, 0, ratio, 0, 0);
+  g.clearRect(0, 0, w, h);
+  const peaks = speech ? speech.chunk.peaks : mic ? micTrace : null;
+  if (!peaks) return;
+  const n = peaks.length, step = w / n, css = getComputedStyle(stage);
+  const rest = css.getPropertyValue('--border-strong');
+  const paint = g.createLinearGradient(0, 0, w, 0);
+  ['#16c8a6', '#4bb54a', '#a9c81c', '#3a86ec', '#f2801d'].forEach((c, i) => paint.addColorStop(i / 4, c));
+  for (let i = 0; i < n; i++) {
+    const tall = Math.max(2, peaks[i] * h);
+    g.fillStyle = !speech || i / n <= speech.at ? paint : rest;
+    g.fillRect(i * step + step * .2, (h - tall) / 2, step * .6, tall);
+  }
+}
+
+// ---- the microphone: level for the persona, and hands-free end of turn ---------
+let mic = null;
+function onRecording({ on, stream }) {
+  if (mic) { mic.source.disconnect(); mic.context.close().catch(() => {}); mic = null; }
+  micTrace.fill(0);
+  if (!on || !stream || !inAgentView()) return;
+  const context = new (window.AudioContext || window.webkitAudioContext)();
+  const source = context.createMediaStreamSource(stream), analyser = context.createAnalyser();
+  analyser.fftSize = 1024;
+  source.connect(analyser);
+  mic = { context, source, analyser, data: new Float32Array(1024), floor: .01, level: 0, heard: 0, quiet: 0, last: performance.now() };
+}
+function listen() {
+  if (!mic) return 0;
+  mic.analyser.getFloatTimeDomainData(mic.data);
+  let e = 0;
+  for (const x of mic.data) e += x * x;
+  const rms = Math.sqrt(e / mic.data.length), now = performance.now(), dt = Math.min(.1, (now - mic.last) / 1000);
+  mic.last = now;
+  // The room's own noise: falls at once, rises slowly.
+  mic.floor = Math.max(.002, Math.min(rms, mic.floor * (1 + .25 * dt) + 1e-5));
+  const talking = rms > Math.max(.012, mic.floor * 3.2);
+  mic.level += (Math.min(1, rms * 9) - mic.level) * Math.min(1, dt * 18);
+  micTrace.copyWithin(0, 1); micTrace[95] = mic.level;
+  if (talking) { mic.heard += dt; mic.quiet = 0; } else mic.quiet += dt;
+  // Said something, then stopped: hand the turn over without a second tap.
+  if (mic.heard > .35 && mic.quiet > 1.3) { mic.heard = 0; $('recordButton').click(); }
+  return mic.level;
+}
+
+// ---- the activity trail ----------------------------------------------------------
+const turn = { active: false, steps: new Map() };
+const seconds = (ms) => `${(ms / 1000).toFixed(ms < 9950 ? 2 : 1)} s`;
+function step(id, label, detail = '', status = 'busy') {
+  let s = turn.steps.get(id);
+  if (!s) {
+    const el = document.createElement('li');
+    el.innerHTML = '<span class="agent-step-mark" aria-hidden="true"></span><span class="agent-step-label"></span><span class="agent-step-detail"></span>';
+    s = { el, since: performance.now() };
+    turn.steps.set(id, s);
+    trail.append(el);
+  }
+  s.status = status;
+  s.el.className = `agent-step is-${status}`;
+  s.el.children[1].textContent = label;
+  s.el.children[2].textContent = detail;
+  return s;
+}
+const has = (id) => turn.steps.has(id);
+const busy = (id) => has(id) && turn.steps.get(id).status === 'busy';
+const since = (id) => performance.now() - turn.steps.get(id).since;
+
+function onTurn({ voice, image, recall, model }) {
+  turn.steps.clear(); trail.textContent = '';
+  Object.assign(turn, { active: true, model, tokens: 0, thoughts: 0, recall });
+  if (voice) step('hear', 'Transcribing your question');
+  if (image) step('look', 'Looking at the image');
+  if (recall) step('recall', 'Searching your documents');
+  if (!voice && !recall) step('think', 'Thinking', model);
+}
+function onHeard({ text }) {
+  step('hear', 'Heard you', `“${text}”`, 'done');
+  if (turn.recall && has('recall')) turn.steps.get('recall').since = performance.now();
+  else step('think', 'Thinking', turn.model);
+}
+function onRecall({ used, hits }) {
+  if (has('recall')) step('recall', used ? `Found ${hits} passage${hits === 1 ? '' : 's'}` : 'No documents searched', '', 'done');
+  if (turn.active && !turn.tokens && !turn.thoughts) step('think', 'Thinking', turn.model);
+}
+function onToken({ thinking }) {
+  if (!turn.active) return;
+  if (busy('recall')) step('recall', 'Searched your documents', '', 'done');
+  if (!turn.tokens && !turn.thoughts) {
+    const waited = has('think') ? seconds(since('think')) : '';
+    if (busy('look')) step('look', 'Looked at the image', '', 'done');
+    if (thinking) step('think', 'Reasoning');
+    else step('think', 'Started answering', waited ? `first word in ${waited}` : '', 'done');
+  }
+  if (thinking) { turn.thoughts++; step('think', 'Reasoning', `${turn.thoughts} tokens`); return; }
+  if (busy('think')) step('think', 'Reasoned', `${turn.thoughts} tokens`, 'done');
+  turn.tokens++;
+  step('write', 'Writing', `${turn.tokens} tokens`);
+}
+function onEnd({ message, stopped } = {}) {
+  if (!turn.active) return;
+  turn.active = false;
+  if (stopped) { message = 'Stopped'; lastSpoke = -1e9; }
+  for (const id of ['hear', 'look', 'recall', 'think']) if (busy(id)) step(id, turn.steps.get(id).el.children[1].textContent, message || '', message ? 'failed' : 'done');
+  if (has('write')) {
+    const rate = parseFloat($('tpsValue').textContent);
+    step('write', stopped ? 'Stopped writing' : 'Wrote the answer', `${turn.tokens} tokens${rate > 0 ? ` · ${rate.toFixed(1)} tok/s` : ''}`, 'done');
+  }
+}
+function onFail({ message }) { onEnd({ message: message || 'Failed' }); }
+function onSilence() {
+  lines = []; browserLine = null; voiceDue = -1e9; clearCaption();
+  if (busy('speak')) step('speak', 'Stopped speaking', '', 'done');
+}
+function trackSpeaking(speech) {
+  const talking = !!(speech || browserLine);
+  if (talking && !busy('speak')) step('speak', 'Speaking');
+  if (busy('speak')) {
+    const s = turn.steps.get('speak'), rtf = parseFloat($('rtfValue').textContent);
+    const voice = $('ttsEngineName').textContent.trim();
+    const detail = [browserLine ? 'browser voice, lips approximate' : voice, !browserLine && rtf > 0 ? `${(1 / rtf).toFixed(1)}× real time` : ''].filter(Boolean).join(' · ');
+    if (s.el.children[2].textContent !== detail) s.el.children[2].textContent = detail;
+    if (!talking && !pendingSpeech() && !turn.active) step('speak', 'Spoke the answer', detail, 'done');
+  }
+}
+
+// ---- state ---------------------------------------------------------------------
+const LABEL = { idle: 'Ready', listening: 'Listening', thinking: 'Thinking', speaking: 'Speaking', loading: 'Loading model', offline: 'No model loaded' };
+let state = '', lastSpoke = -1e9, voiceDue = -1e9;
+function readState(speech) {
+  const now = performance.now();
+  if (speech || browserLine) lastSpoke = now;
+  if (mic) return 'listening';
+  // Queued sound is speech too, and so is a breath while more is being written.
+  if (speech || pendingSpeech() || (turn.active && now - lastSpoke < 600)) return 'speaking';
+  if (turn.active) return 'thinking';
+  // Speech has arrived but is not audible yet: the first reply also has to
+  // start the audio device.
+  if (now - voiceDue < 3000) return 'thinking';
+  if (window.serverBusy && window.serverBusy()) return 'loading';
+  if (window.modelReady && !window.modelReady()) return 'offline';
+  return 'idle';
+}
+
+function tick() {
+  if (!inAgentView() || !persona) return;
+  requestAnimationFrame(tick);
+  const speech = nowSpeaking();
+  persona.micLevel = listen();
+  const next = readState(speech);
+  if (next !== state) {
+    state = next;
+    stage.dataset.state = state;
+    stateText.textContent = LABEL[state];
+    persona.setState(state);
+  }
+  trackSpeaking(speech);
+  if (speech) showCaption(speech.line, speech.done);
+  else if (browserLine) showCaption(browserLine, browserLine.at / Math.max(1, browserLine.text.length));
+  else if (mic) showCaption(HINT, 2);
+  else if (!pendingSpeech()) clearCaption();
+  drawWave(speech);
+}
+
+// ---- view switch -----------------------------------------------------------------
+function inAgentView() { return document.body.classList.contains('agent-view'); }
+async function startPersona() {
+  if (persona || broken) return;
+  starting ??= (async () => {
+    const [{ Persona }, bust] = await Promise.all([
+      import('./persona.js'),
+      fetch(new URL('./bust.json', import.meta.url)).then((r) => { if (!r.ok) throw new Error(`bust.json: ${r.status}`); return r.json(); }),
+    ]);
+    persona = new Persona($('agentCanvas'), bust, { reducedMotion: matchMedia('(prefers-reduced-motion: reduce)').matches });
+    persona.mouthSource = mouthNow;
+    recolor();
+    new ResizeObserver(() => persona.resize()).observe($('agentCanvas'));
+    $('agentCanvas').addEventListener('webglcontextlost', () => fallBack(new Error('the graphics context was lost')));
+  })();
+  try { await starting; } catch (err) { fallBack(err); }
+}
+/** No WebGL, or it failed: the chat is complete on its own, so show that. */
+function fallBack(err) {
+  console.warn('Agent view is unavailable:', err);
+  broken = true;
+  if (persona) { persona.stop(); persona = null; }
+  $('viewAgent').disabled = true;
+  $('viewAgent').title = 'The agent view needs WebGL, which this browser does not offer';
+  setView('chat', false);
+}
+async function setView(view, save = true) {
+  const agent = view === 'agent' && !broken;
+  document.body.classList.toggle('agent-view', agent);
+  $('viewAgent').setAttribute('aria-pressed', String(agent));
+  $('viewChat').setAttribute('aria-pressed', String(!agent));
+  if (save) localStorage.setItem(VIEW_KEY, agent ? 'agent' : 'chat');
+  if (!agent) { persona?.stop(); onSilence(); return; }
+  await startPersona();
+  if (!persona || !inAgentView()) return;
+  persona.resize();
+  if (!persona.running) { persona.start(); requestAnimationFrame(tick); }
+}
+function recolor() {
+  if (!persona) return;
+  persona.setTheme(document.documentElement.dataset.theme);
+  persona.setVoiceColor(getComputedStyle(document.documentElement).getPropertyValue('--accent-2').trim() || '#37e0cb');
+}
+
+// ---- wiring ------------------------------------------------------------------------
+const on = (type, fn) => window.addEventListener(`studio:${type}`, (e) => fn(e.detail || {}));
+on('turn', onTurn); on('heard', onHeard); on('recall', onRecall); on('token', onToken);
+on('end', onEnd); on('fail', onFail); on('silence', onSilence); on('speech', onSpeech); on('recording', onRecording);
+on('voice', () => { voiceDue = performance.now(); });
+on('newchat', () => { turn.active = false; turn.steps.clear(); trail.textContent = ''; onSilence(); });
+on('utterance', ({ text, phase, at }) => {
+  if (phase === 'start') browserLine = { text, since: performance.now(), at: 0 };
+  else if (phase === 'word' && browserLine) browserLine.at = at + 1;
+  else browserLine = null;
+});
+$('viewAgent').addEventListener('click', () => setView('agent'));
+$('viewChat').addEventListener('click', () => setView('chat'));
+
+const tts = $('toggleTTS');
+const showMute = () => {
+  mute.setAttribute('aria-pressed', String(!tts.checked));
+  mute.title = tts.checked ? 'Turn the voice off' : 'Turn the voice on';
+  mute.setAttribute('aria-label', mute.title);
+};
+if (tts) {
+  mute.addEventListener('click', () => { tts.checked = !tts.checked; tts.dispatchEvent(new Event('change')); });
+  tts.addEventListener('change', showMute);
+  showMute();
+} else mute.hidden = true;
+
+window.addEventListener('pointermove', (e) => {
+  if (!persona || e.pointerType === 'touch') return;
+  const r = stage.getBoundingClientRect();
+  persona.setPointer((e.clientX - r.left - r.width / 2) / (r.width * .7), -(e.clientY - r.top - r.height * .34) / (r.height * .7));
+});
+new MutationObserver(recolor).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'style'] });
+
+setView(localStorage.getItem(VIEW_KEY) === 'chat' ? 'chat' : 'agent', false);
