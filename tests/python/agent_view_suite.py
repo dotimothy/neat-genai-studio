@@ -37,7 +37,8 @@ class AgentPageTests(unittest.TestCase):
         for name in ("persona/stage.css", "persona/stage.js", "vendor/three/three.module.min.js"):
             self.assertIn(name, page)
             self.assertTrue((UI / "static" / name).is_file(), name)
-        for script in ("stage.js", "persona.js", "lipsync.js"):
+        for script in ("stage.js", "persona.js", "lipsync.js", "livewords.js", "mic-tap.js",
+                       "gestures.js", "arms.js", "space.js"):
             self.assertNotRegex(_read(PERSONA / script), r"https?://", script)   # the Studio works offline
 
     def test_announced_events_and_listeners_match(self):
@@ -77,9 +78,18 @@ class BustTests(unittest.TestCase):
                 self.assertFalse(all(t.startswith(loop) for t in tags), f"shard {i // 3} covers {loop}")
 
 
+@unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
 class LipSyncTests(unittest.TestCase):
-    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
-    def test_lipsync_suite(self):
-        result = subprocess.run(["node", str(ROOT / "tests" / "js" / "lipsync.test.mjs")],
+    def _run(self, name):
+        result = subprocess.run(["node", str(ROOT / "tests" / "js" / name)],
                                 capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_lipsync_suite(self):
+        self._run("lipsync.test.mjs")
+
+    def test_live_words_suite(self):
+        self._run("livewords.test.mjs")
+
+    def test_gestures_suite(self):
+        self._run("gestures.test.mjs")

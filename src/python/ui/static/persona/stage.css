@@ -9,7 +9,7 @@
 .view-switch button:hover:not(:disabled) { color: var(--text); }
 .view-switch button[aria-pressed="true"] { background: var(--surface); color: var(--text); box-shadow: var(--shadow-sm); }
 .view-switch button:disabled { opacity: .45; cursor: not-allowed; }
-.view-switch button:focus-visible, .agent-mute:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.view-switch button:focus-visible, .agent-tool:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .agent-stage, .agent-hello { display: none; }
 
@@ -17,16 +17,42 @@
 body.agent-view .chat-section {
   --thread: 0px;
   display: grid; padding: 0; gap: 0;
-  grid-template: minmax(0, 1fr) auto / minmax(0, 1fr) var(--thread);
+  grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr) var(--thread);
 }
-body.agent-view .chat-section:has(.message) { --thread: clamp(340px, 36%, 560px); }
-body.agent-view .metrics-section { display: none; }
+body.agent-view:not(.thread-hidden) .chat-section:has(.message) { --thread: clamp(340px, 36%, 560px); }
+
+/* ---- live metrics: one slim line above the stage ---- */
+body.agent-view .metrics-section {
+  grid-area: 1 / 1; container: agent-metrics / inline-size; flex-wrap: nowrap; justify-content: space-between;
+  gap: 18px; padding: 9px 20px 10px; border-bottom: 1px solid var(--border); background: var(--surface);
+}
+body.agent-view .metric-group { gap: 2px; }
+body.agent-view .metric-group-head { font-size: 11.5px; text-transform: none; letter-spacing: 0; }
+body.agent-view .metric-group-icon { display: none; }
+body.agent-view .metric-group-model { font-size: 11px; max-width: 150px; }
+body.agent-view .metric-group-items { gap: 14px; flex-wrap: nowrap; }
+body.agent-view .metric-item { gap: 5px; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; white-space: nowrap; }
+body.agent-view .metric-value { font-size: 15px; }
+body.agent-view .metric-label { display: inline; font-size: 11.5px; text-transform: none; letter-spacing: 0; color: var(--text-2); }
+@container agent-metrics (max-width: 860px) {
+  body.agent-view .metric-group-items .metric-item:nth-child(n+3) { display: none; }
+}
+@container agent-metrics (max-width: 560px) {
+  body.agent-view :is(.metric-group-head, .metric-item:has(#asrLanguage)) { display: none; }
+  body.agent-view .metric-item { flex-direction: column; align-items: center; gap: 0; }
+  body.agent-view .metric-label { font-size: 10.5px; }
+}
 
 body.agent-view .agent-stage {
-  display: block; grid-area: 1 / 1 / 3 / 2; position: relative; overflow: hidden; min-width: 0;
+  display: block; grid-area: 2 / 1 / 4 / 2; position: relative; overflow: hidden; min-width: 0;
+  /* Nebulae in the colours of the mark's four points; the stars are in the canvas. */
   background:
-    radial-gradient(60% 46% at 50% 34%, color-mix(in srgb, var(--accent) 15%, transparent), transparent 72%),
-    var(--bg);
+    radial-gradient(52% 44% at 50% 34%, color-mix(in srgb, #16c8a6 20%, transparent), transparent 72%),
+    radial-gradient(48% 60% at 4% 30%, color-mix(in srgb, #3a86ec 26%, transparent), transparent 74%),
+    radial-gradient(44% 56% at 98% 24%, color-mix(in srgb, #a4cc2d 15%, transparent), transparent 72%),
+    radial-gradient(50% 40% at 84% 84%, color-mix(in srgb, #d26728 17%, transparent), transparent 74%),
+    radial-gradient(46% 44% at 14% 88%, color-mix(in srgb, #8b7fd6 22%, transparent), transparent 74%),
+    color-mix(in srgb, var(--bg) 88%, #000);
 }
 .agent-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 .agent-star {
@@ -35,6 +61,7 @@ body.agent-view .agent-stage {
 }
 .agent-stage[data-state="speaking"] .agent-star { opacity: .22; }
 .agent-stage[data-state="offline"] .agent-star { opacity: .06; }
+[data-theme="light"] .agent-stage { background-color: var(--bg); }
 /* Captions sit on the figure's loose shards: fade those towards the page. */
 .agent-stage::after {
   content: ""; position: absolute; inset: auto 0 0; height: 40%; pointer-events: none;
@@ -64,15 +91,40 @@ body.agent-view .agent-stage {
 }
 .agent-step-detail:empty { display: none; }
 
-.agent-mute {
-  position: absolute; z-index: 2; right: 18px; top: 16px; width: 38px; height: 38px; border-radius: 10px;
+.agent-tools { position: absolute; z-index: 2; right: 18px; top: 16px; display: flex; gap: 8px; }
+.agent-tool {
+  position: relative; width: 38px; height: 38px; padding: 0; border-radius: 10px;
   display: grid; place-items: center; cursor: pointer; color: var(--text-2);
   background: color-mix(in srgb, var(--surface) 80%, transparent); border: 1px solid var(--border);
 }
-.agent-mute:hover { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, var(--border)); }
+.agent-tool:hover { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, var(--border)); }
 .agent-mute .agent-mute-off, .agent-mute[aria-pressed="true"] .agent-mute-on { display: none; }
 .agent-mute[aria-pressed="true"] .agent-mute-off { display: inline; }
 .agent-mute[aria-pressed="true"] { color: var(--err); }
+/* Live mode: the conversation stays open between turns. */
+.agent-live { width: auto; padding: 0 13px; display: inline-flex; align-items: center; gap: 8px; font: 600 13px/1 var(--ui-font); color: var(--text); }
+.agent-live-dot { width: 9px; height: 9px; border-radius: 50%; border: 2px solid var(--err); }
+.agent-live[aria-pressed="true"] { background: var(--err); border-color: var(--err); color: #fff; }
+.agent-live[aria-pressed="true"] .agent-live-dot { background: #fff; border-color: #fff; animation: agent-pulse 1.2s ease-in-out infinite; }
+.agent-live:disabled { opacity: .45; cursor: not-allowed; }
+.stop-key { margin-left: 2px; padding: 1px 5px; border-radius: 5px; border: 1px solid var(--border-strong); color: var(--text-2); font: 500 11px/1.4 var(--ui-font); }
+/* Shows and hides the transcript, so it is only there once there is one. */
+.agent-thread[aria-expanded="true"] { color: var(--accent); }
+.chat-section:not(:has(.message)) .agent-thread { display: none; }
+.agent-thread-new { display: none; position: absolute; right: -3px; top: -3px; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); border: 2px solid var(--bg); }
+.agent-thread.has-new .agent-thread-new { display: block; }
+
+/* What the camera sees, or why it could not start. */
+.agent-camera {
+  position: absolute; z-index: 2; right: 18px; top: 64px; width: clamp(96px, 21%, 210px); margin: 0;
+  border-radius: 12px; overflow: hidden; border: 1px solid var(--border-strong); background: var(--surface); box-shadow: var(--shadow-md);
+}
+.agent-camera[hidden] { display: none; }
+.agent-camera video { display: block; width: 100%; background: #000; }
+.agent-camera figcaption { padding: 5px 9px; font-size: 12px; line-height: 1.35; color: var(--text-2); }
+.agent-camera.is-error { width: auto; max-width: 240px; }
+.agent-camera.is-error video { display: none; }
+.agent-camera.is-error figcaption { color: var(--err); font-weight: 600; }
 
 /* ---- what it is saying ---- */
 .agent-voice {
@@ -85,24 +137,29 @@ body.agent-view .agent-stage {
   max-height: 7.1em; overflow: hidden;
 }
 .agent-caption .said { color: var(--text); transition: color .12s linear; }
+.agent-caption .fresh { animation: fade-in .3s ease backwards; }
+.agent-caption .said.fresh, .agent-caption.is-yours span { transition: color .25s linear; }
+.agent-caption.is-yours { font-weight: 500; }
+.agent-caption.is-yours .said { color: var(--accent); }
 .agent-wave { width: min(420px, 80%); height: 30px; opacity: 0; transition: opacity .25s ease; }
 .agent-stage:is([data-state="speaking"], [data-state="listening"]) .agent-wave { opacity: 1; }
 
 /* ---- composer and stop, over the stage ---- */
-body.agent-view .chat-input { grid-area: 2 / 1; z-index: 3; justify-self: center; width: min(720px, calc(100% - 36px)); margin: 0 0 22px; }
+body.agent-view .chat-input { grid-area: 3 / 1; z-index: 3; justify-self: center; width: min(720px, calc(100% - 36px)); margin: 0 0 22px; }
 body.agent-view #recordButton:not(:disabled):not(.recording) { background: var(--accent-weak); }
 body.agent-view .chat-abort-button {
   position: relative; left: auto; bottom: auto; transform: none; z-index: 4;
-  grid-area: 1 / 1; align-self: start; justify-self: center; margin-top: 18px;
+  grid-area: 2 / 1; align-self: start; justify-self: center; margin-top: 18px;
 }
 
 /* ---- transcript ---- */
-body.agent-view .chat-messages { grid-area: 1 / 2 / 3 / 3; padding: 20px 18px; border-left: 1px solid var(--border); background: color-mix(in srgb, var(--surface) 50%, var(--bg)); }
+body.agent-view .chat-messages { grid-area: 1 / 2 / 4 / 3; padding: 20px 18px; border-left: 1px solid var(--border); background: color-mix(in srgb, var(--surface) 50%, var(--bg)); }
 body.agent-view .message { max-width: 96%; }
+body.agent-view.thread-hidden .chat-section:has(.message) .chat-messages { display: none; }
 
 /* Before the first message: the greeting stands on the stage, no transcript. */
 body.agent-view .chat-section:not(:has(.message)) .chat-messages {
-  grid-area: 1 / 1; align-self: end; z-index: 3; padding: 0 18px 18px; border: 0; background: none; overflow: visible;
+  grid-area: 2 / 1; align-self: end; z-index: 3; padding: 0 18px 18px; border: 0; background: none; overflow: visible;
 }
 body.agent-view .chat-empty { padding: 0; margin: 0 auto; gap: 14px; }
 body.agent-view :is(.chat-empty-hero, .chat-empty-powered, .chat-empty-sub) { display: none; }
@@ -115,16 +172,22 @@ body.agent-view .chat-section:has(.agent-stage:is([data-state="listening"], [dat
 
 @media (max-width: 760px) {
   .view-switch button { padding: 7px 10px; }
-  body.agent-view .chat-section:has(.message) { --thread: 0px; grid-template: 44% minmax(0, 1fr) auto / minmax(0, 1fr); }
-  body.agent-view .chat-section:has(.message) .agent-stage { grid-area: 1 / 1; }
-  body.agent-view .chat-section:has(.message) .chat-messages { grid-area: 2 / 1; border: 0; border-top: 1px solid var(--border); padding: 14px 12px; }
-  body.agent-view .chat-section:has(.message) .chat-input { grid-area: 3 / 1; margin: 10px 0 12px; }
-  body.agent-view .chat-section:has(.message) .agent-voice { bottom: 10px; }
+  body.agent-view:not(.thread-hidden) .chat-section:has(.message) { --thread: 0px; grid-template: auto 42% minmax(0, 1fr) auto / minmax(0, 1fr); }
+  body.agent-view:not(.thread-hidden) .chat-section:has(.message) .agent-stage { grid-area: 2 / 1; }
+  body.agent-view:not(.thread-hidden) .chat-section:has(.message) .chat-messages { grid-area: 3 / 1; border: 0; border-top: 1px solid var(--border); padding: 14px 12px; }
+  body.agent-view:not(.thread-hidden) .chat-section:has(.message) .chat-input { grid-area: 4 / 1; margin: 10px 0 12px; }
+  body.agent-view:not(.thread-hidden) .chat-section:has(.message) .agent-voice { bottom: 10px; }
   .agent-side { left: 14px; top: 12px; }
   .agent-trail { display: none; }
   .agent-caption { font-size: 15px; max-height: 4.3em; }
   .agent-wave { height: 20px; }
-  .agent-mute { right: 12px; top: 10px; width: 44px; height: 44px; }
+  .agent-tools { right: 12px; top: 10px; }
+  .agent-tool { width: 44px; height: 44px; }
+  .agent-live { width: auto; }
+  body.agent-view .chat-abort-button { margin-top: 64px; }
+  .stop-key { display: none; }
+  .agent-camera { right: 12px; top: 62px; }
+  .agent-camera:not(.is-error) figcaption { display: none; }
   body.agent-view .agent-hello { font-size: 19px; }
 }
 @media (max-width: 480px) {

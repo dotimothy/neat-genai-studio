@@ -5,9 +5,11 @@
  * or without it. Every step in the trail stands for something the Studio did.
  */
 import { analyzeSpeech, sampleSpeech, waveformPeaks } from './lipsync.js';
+import { gestureFor, moodOf } from './gestures.js';
+import { LiveWords, splitWords } from './livewords.js';
 
 const $ = (id) => document.getElementById(id);
-const VIEW_KEY = 'studioView';
+const VIEW_KEY = 'studioView', THREAD_KEY = 'studioThread';
 const stage = $('agentStage');
 const caption = $('agentCaption'), wave = $('agentWave'), trail = $('agentTrail');
 const stateEl = $('agentState'), stateText = $('agentStateText'), mute = $('agentMute');
@@ -76,6 +78,7 @@ function mouthNow() {
 let shownLine = null, words = [];
 function showCaption(line, done) {
   if (line !== shownLine) {
+    caption.classList.remove('is-yours');
     shownLine = line; words = [];
     caption.textContent = '';
     let chars = 0;
@@ -93,9 +96,34 @@ function showCaption(line, done) {
   }
   for (const w of words) w.el.classList.toggle('said', done > w.at);
 }
-function clearCaption() { if (shownLine) { shownLine = null; words = []; caption.textContent = ''; } }
+function clearCaption() { if (shownLine) { shownLine = null; words = []; caption.textContent = ''; } caption.classList.remove('is-yours'); }
 
-const HINT = { text: 'Go ahead. I’ll answer when you pause.' };
+/** What the person is saying, as it is transcribed: settled words solid, the
+ *  newest ones faint until the next pass confirms them. */
+let yours = null;                          // {words, settled}
+const YOURS = {}, SHOWN = 30;              // a long question keeps its latest words
+function hearWords(list, settled) {
+  yours = list.length ? { words: list, settled } : null;
+  if (!yours) return;
+  if (shownLine !== YOURS) { clearCaption(); caption.textContent = ''; shownLine = YOURS; words = []; caption.classList.add('is-yours'); }
+  const from = Math.max(0, list.length - SHOWN);
+  let fresh = 0;
+  list.forEach((word, i) => {
+    let el = words[i];
+    if (!el) {
+      el = words[i] = document.createElement('span');
+      el.className = 'fresh';
+      el.style.animationDelay = `${fresh++ * 90}ms`;     // words of one pass come in one by one
+      caption.append(el, ' ');
+    }
+    if (el.textContent !== word) el.textContent = word;
+    el.classList.toggle('said', i < settled);
+    el.hidden = i < from;
+  });
+  for (const el of words.splice(list.length)) el.remove();
+}
+
+const HINT = { text: 'Go Ahead. I’ll Answer When You Pause.' };
 const micTrace = new Float32Array(96);
 function drawWave(speech) {
   const g = wave.getContext('2d'), ratio = Math.min(2, devicePixelRatio || 1);
@@ -117,17 +145,48 @@ function drawWave(speech) {
   }
 }
 
+// ---- hands: each phrase gets the gesture its words suggest --------------------
+let phrase = '', lastGesture = '';
+function gesticulate(line, done) {
+  if (!line) { phrase = ''; return; }
+  // A long sentence is several phrases; the audio says which one is being spoken.
+  const parts = line.text.match(/[^,;:.!?]+[,;:.!?]*\s*/g) || [line.text];
+  let at = 0, now = parts[0];
+  for (const part of parts) { if (done * line.text.length >= at) now = part; at += part.length; }
+  if (now === phrase || now.trim().length < 3) return;
+  phrase = now;
+  // The mark that ends the sentence may still be in a later chunk.
+  let sentence = line.text.slice(line.text.indexOf(now));
+  for (let i = lines.indexOf(line) + 1; i > 0 && i < lines.length && !/[.!?。！？]/.test(sentence); i++) sentence += ` ${lines[i].text}`;
+  const mood = moodOf((sentence.match(/^[^.!?。！？]*[.!?。！？]*/) || [sentence])[0]);
+  persona.setMood(mood);
+  lastGesture = gestureFor(now.trim(), lastGesture, mood);
+  persona.gesture(lastGesture, Math.max(1.5, now.length * secondsPerChar + .6));
+}
+
 // ---- the microphone: level for the persona, and hands-free end of turn ---------
 let mic = null;
 function onRecording({ on, stream }) {
-  if (mic) { mic.source.disconnect(); mic.context.close().catch(() => {}); mic = null; }
+  if (mic) { mic.live.stop(); mic.source.disconnect(); mic.context.close().catch(() => {}); mic = null; }
   micTrace.fill(0);
   if (!on || !stream || !inAgentView()) return;
+  yours = null;
   const context = new (window.AudioContext || window.webkitAudioContext)();
   const source = context.createMediaStreamSource(stream), analyser = context.createAnalyser();
   analyser.fftSize = 1024;
   source.connect(analyser);
-  mic = { context, source, analyser, data: new Float32Array(1024), floor: .01, level: 0, heard: 0, quiet: 0, last: performance.now() };
+  mic = { context, source, analyser, data: new Float32Array(1024), floor: .01, level: 0, heard: 0, quiet: 0, last: performance.now(), talking: false };
+  mic.live = new LiveWords(context.sampleRate, hearWords, { language: $('languageSelect')?.value });
+  tapMicrophone(mic);
+}
+async function tapMicrophone(m) {
+  try {
+    await m.context.audioWorklet.addModule(new URL('./mic-tap.js', import.meta.url));
+    if (m !== mic) return;
+    const tap = new AudioWorkletNode(m.context, 'mic-tap', { numberOfOutputs: 0, channelCount: 1, channelCountMode: 'explicit' });
+    tap.port.onmessage = ({ data }) => m.live.push(data, m.talking);
+    m.source.connect(tap);
+  } catch (err) { console.warn('No live transcript:', err); }
 }
 function listen() {
   if (!mic) return 0;
@@ -141,7 +200,9 @@ function listen() {
   const talking = rms > Math.max(.012, mic.floor * 3.2);
   mic.level += (Math.min(1, rms * 9) - mic.level) * Math.min(1, dt * 18);
   micTrace.copyWithin(0, 1); micTrace[95] = mic.level;
+  mic.talking = talking;
   if (talking) { mic.heard += dt; mic.quiet = 0; } else mic.quiet += dt;
+  if (live.trying) return 0;                          // not sure yet that this is a question
   // Said something, then stopped: hand the turn over without a second tap.
   if (mic.heard > .35 && mic.quiet > 1.3) { mic.heard = 0; $('recordButton').click(); }
   return mic.level;
@@ -170,50 +231,56 @@ const busy = (id) => has(id) && turn.steps.get(id).status === 'busy';
 const since = (id) => performance.now() - turn.steps.get(id).since;
 
 function onTurn({ voice, image, recall, model }) {
+  if (!voice) yours = null;
+  persona?.setMood('');
   turn.steps.clear(); trail.textContent = '';
   Object.assign(turn, { active: true, model, tokens: 0, thoughts: 0, recall });
-  if (voice) step('hear', 'Transcribing your question');
-  if (image) step('look', 'Looking at the image');
-  if (recall) step('recall', 'Searching your documents');
+  if (voice) step('hear', 'Transcribing Your Question');
+  if (image) step('look', 'Looking at the Image');
+  if (recall) step('recall', 'Searching Your Documents');
   if (!voice && !recall) step('think', 'Thinking', model);
 }
 function onHeard({ text }) {
-  step('hear', 'Heard you', `“${text}”`, 'done');
+  step('hear', 'Heard You', `“${text}”`, 'done');
+  // The question stays up until the answer begins.
+  if (inAgentView()) { const list = splitWords(text); hearWords(list, list.length); }
   if (turn.recall && has('recall')) turn.steps.get('recall').since = performance.now();
   else step('think', 'Thinking', turn.model);
 }
 function onRecall({ used, hits }) {
-  if (has('recall')) step('recall', used ? `Found ${hits} passage${hits === 1 ? '' : 's'}` : 'No documents searched', '', 'done');
+  if (has('recall')) step('recall', used ? `Found ${hits} Passage${hits === 1 ? '' : 's'}` : 'No Documents Searched', '', 'done');
   if (turn.active && !turn.tokens && !turn.thoughts) step('think', 'Thinking', turn.model);
 }
 function onToken({ thinking }) {
   if (!turn.active) return;
-  if (busy('recall')) step('recall', 'Searched your documents', '', 'done');
+  if (thinking) persona?.spark();
+  if (busy('recall')) step('recall', 'Searched Your Documents', '', 'done');
   if (!turn.tokens && !turn.thoughts) {
     const waited = has('think') ? seconds(since('think')) : '';
-    if (busy('look')) step('look', 'Looked at the image', '', 'done');
+    if (busy('look')) step('look', 'Looked at the Image', '', 'done');
     if (thinking) step('think', 'Reasoning');
-    else step('think', 'Started answering', waited ? `first word in ${waited}` : '', 'done');
+    else step('think', 'Started Answering', waited ? `First Word in ${waited}` : '', 'done');
   }
-  if (thinking) { turn.thoughts++; step('think', 'Reasoning', `${turn.thoughts} tokens`); return; }
-  if (busy('think')) step('think', 'Reasoned', `${turn.thoughts} tokens`, 'done');
+  if (thinking) { turn.thoughts++; step('think', 'Reasoning', `${turn.thoughts} Tokens`); return; }
+  if (busy('think')) step('think', 'Reasoned', `${turn.thoughts} Tokens`, 'done');
   turn.tokens++;
-  step('write', 'Writing', `${turn.tokens} tokens`);
+  step('write', 'Writing', `${turn.tokens} Tokens`);
 }
 function onEnd({ message, stopped } = {}) {
   if (!turn.active) return;
   turn.active = false;
-  if (stopped) { message = 'Stopped'; lastSpoke = -1e9; }
+  if (stopped) { message = 'Stopped'; lastSpoke = -1e9; persona?.setMood(''); }
+  yours = null;
   for (const id of ['hear', 'look', 'recall', 'think']) if (busy(id)) step(id, turn.steps.get(id).el.children[1].textContent, message || '', message ? 'failed' : 'done');
   if (has('write')) {
     const rate = parseFloat($('tpsValue').textContent);
-    step('write', stopped ? 'Stopped writing' : 'Wrote the answer', `${turn.tokens} tokens${rate > 0 ? ` · ${rate.toFixed(1)} tok/s` : ''}`, 'done');
+    step('write', stopped ? 'Stopped Writing' : 'Wrote the Answer', `${turn.tokens} Tokens${rate > 0 ? ` · ${rate.toFixed(1)} Tok/s` : ''}`, 'done');
   }
 }
 function onFail({ message }) { onEnd({ message: message || 'Failed' }); }
 function onSilence() {
   lines = []; browserLine = null; voiceDue = -1e9; clearCaption();
-  if (busy('speak')) step('speak', 'Stopped speaking', '', 'done');
+  if (busy('speak')) step('speak', 'Stopped Speaking', '', 'done');
 }
 function trackSpeaking(speech) {
   const talking = !!(speech || browserLine);
@@ -221,19 +288,20 @@ function trackSpeaking(speech) {
   if (busy('speak')) {
     const s = turn.steps.get('speak'), rtf = parseFloat($('rtfValue').textContent);
     const voice = $('ttsEngineName').textContent.trim();
-    const detail = [browserLine ? 'browser voice, lips approximate' : voice, !browserLine && rtf > 0 ? `${(1 / rtf).toFixed(1)}× real time` : ''].filter(Boolean).join(' · ');
+    const detail = [browserLine ? 'Browser Voice, Lips Approximate' : voice, !browserLine && rtf > 0 ? `${(1 / rtf).toFixed(1)}× Real Time` : ''].filter(Boolean).join(' · ');
     if (s.el.children[2].textContent !== detail) s.el.children[2].textContent = detail;
-    if (!talking && !pendingSpeech() && !turn.active) step('speak', 'Spoke the answer', detail, 'done');
+    if (!talking && !pendingSpeech() && !turn.active) step('speak', 'Spoke the Answer', detail, 'done');
   }
 }
 
 // ---- state ---------------------------------------------------------------------
-const LABEL = { idle: 'Ready', listening: 'Listening', thinking: 'Thinking', speaking: 'Speaking', loading: 'Loading model', offline: 'No model loaded' };
+const LABEL = { idle: 'Ready', listening: 'Listening', thinking: 'Thinking', speaking: 'Speaking', loading: 'Loading Model', offline: 'No Model Loaded' };
+let greeted = false, lastTick = 0;
 let state = '', lastSpoke = -1e9, voiceDue = -1e9;
 function readState(speech) {
   const now = performance.now();
   if (speech || browserLine) lastSpoke = now;
-  if (mic) return 'listening';
+  if (mic && !live.trying) return 'listening';
   // Queued sound is speech too, and so is a breath while more is being written.
   if (speech || pendingSpeech() || (turn.active && now - lastSpoke < 600)) return 'speaking';
   if (turn.active) return 'thinking';
@@ -251,19 +319,89 @@ function tick() {
   const speech = nowSpeaking();
   persona.micLevel = listen();
   const next = readState(speech);
+  // A wave for whoever has just arrived.
+  if (next === 'idle' && !greeted) { greeted = true; setTimeout(() => { if (state === 'idle') persona?.gesture('hello', 2.8); }, 2300); }
   if (next !== state) {
     state = next;
     stage.dataset.state = state;
     stateText.textContent = LABEL[state];
     persona.setState(state);
   }
+  runLive(next, Math.min(.1, (performance.now() - lastTick) / 1000));
+  lastTick = performance.now();
   trackSpeaking(speech);
+  if (speech || browserLine) yours = null;
+  gesticulate(speech ? speech.line : browserLine, speech ? speech.done : 0);
   if (speech) showCaption(speech.line, speech.done);
   else if (browserLine) showCaption(browserLine, browserLine.at / Math.max(1, browserLine.text.length));
+  else if (yours) { /* hearWords keeps it current */ }
   else if (mic) showCaption(HINT, 2);
   else if (!pendingSpeech()) clearCaption();
   drawWave(speech);
 }
+
+// ---- live mode: the microphone reopens after every answer ---------------------
+const live = { on: false, trying: false, since: 0, watch: null };
+const liveButton = $('agentLive');
+function setLive(on) {
+  if (on === live.on) return;
+  live.on = on; live.trying = false; live.since = performance.now();
+  liveButton.setAttribute('aria-pressed', String(on));
+  $('agentLiveText').textContent = on ? 'End Live' : 'Go Live';
+  liveButton.title = on ? 'End the Live Conversation' : 'Go Live: Keep Talking, Hands-Free';
+  if (!on) { unwatch(); if (mic) discardRecording(); }
+}
+/** Listens for an interruption while the persona talks, on a copy of the
+ *  microphone track: the original stays muted between questions. */
+function watch() {
+  const track = mediaStream?.getAudioTracks()[0];
+  if (live.watch || !track) return;
+  const copy = track.clone(), context = new AudioContext(), analyser = context.createAnalyser();
+  copy.enabled = true; analyser.fftSize = 1024;
+  context.createMediaStreamSource(new MediaStream([copy])).connect(analyser);
+  live.watch = { copy, context, analyser, data: new Float32Array(1024), echo: .012, voiced: 0, quiet: 0 };
+}
+function unwatch() {
+  if (!live.watch) return;
+  live.watch.copy.stop(); live.watch.context.close().catch(() => {});
+  live.watch = null;
+}
+function runLive(state, dt) {
+  liveButton.disabled = !live.on && $('recordButton').disabled;
+  if (!live.on) return;
+  const now = performance.now();
+  if (state === 'offline' || state === 'loading') { live.since = now; return; }
+  if (live.trying || state === 'speaking' || state === 'thinking') {
+    live.since = now;
+    watch();
+    const w = live.watch;
+    if (!w) return;
+    w.analyser.getFloatTimeDomainData(w.data);
+    let e = 0;
+    for (const x of w.data) e += x * x;
+    const rms = Math.sqrt(e / w.data.length);
+    // What the microphone still hears of the persona's own voice is the level to beat.
+    const voice = rms > Math.max(.025, w.echo * 3.5);
+    if (!voice) w.echo += (rms - w.echo) * Math.min(1, dt * (rms > w.echo ? 4 : .6));
+    if (voice) { w.voiced += dt; w.quiet = 0; } else w.quiet += dt;
+    // Record from the first sound, so the question keeps its first word; it only
+    // counts as an interruption once it lasts.
+    if (voice && !mic && !live.trying) { live.trying = true; $('recordButton').click(); }
+    if (live.trying && w.voiced > .4) { live.trying = false; w.voiced = 0; if (turn.active || pendingSpeech()) abortResponse(); unwatch(); }
+    else if (w.quiet > .45) { w.voiced = 0; if (live.trying) { live.trying = false; if (mic) discardRecording(); } }
+    return;
+  }
+  unwatch();
+  if (mic) {
+    // Nobody is talking: start the clip over, or it would be mostly silence.
+    if (mic.heard < .1 && mic.quiet > 2 && now - live.since > 9000) { live.since = now; discardRecording(true); }
+  } else if (state === 'idle' && now - live.since > 350) {
+    live.since = now;
+    $('recordButton').click();
+    setTimeout(() => { if (live.on && !mic && !turn.active) { setLive(false); notice('Microphone Unavailable — Allow Access'); } }, 1500);
+  }
+}
+liveButton.addEventListener('click', () => setLive(!live.on));
 
 // ---- view switch -----------------------------------------------------------------
 function inAgentView() { return document.body.classList.contains('agent-view'); }
@@ -288,7 +426,7 @@ function fallBack(err) {
   broken = true;
   if (persona) { persona.stop(); persona = null; }
   $('viewAgent').disabled = true;
-  $('viewAgent').title = 'The agent view needs WebGL, which this browser does not offer';
+  $('viewAgent').title = 'The Agent View Needs WebGL, Which This Browser Does Not Offer';
   setView('chat', false);
 }
 async function setView(view, save = true) {
@@ -297,7 +435,7 @@ async function setView(view, save = true) {
   $('viewAgent').setAttribute('aria-pressed', String(agent));
   $('viewChat').setAttribute('aria-pressed', String(!agent));
   if (save) localStorage.setItem(VIEW_KEY, agent ? 'agent' : 'chat');
-  if (!agent) { persona?.stop(); onSilence(); return; }
+  if (!agent) { setLive(false); persona?.stop(); onSilence(); return; }
   await startPersona();
   if (!persona || !inAgentView()) return;
   persona.resize();
@@ -323,10 +461,50 @@ on('utterance', ({ text, phase, at }) => {
 $('viewAgent').addEventListener('click', () => setView('agent'));
 $('viewChat').addEventListener('click', () => setView('chat'));
 
+// The camera's picture, since the rail that also shows it is closed here.
+const view = $('agentCamera'), feed = $('agentCameraVideo');
+let noticeTimer = 0;
+on('camera', ({ stream, error }) => {
+  clearTimeout(noticeTimer);
+  feed.srcObject = stream || null;
+  view.classList.toggle('is-error', !!error);
+  $('agentCameraText').textContent = error || 'Live Camera';
+  view.hidden = !stream && !error;
+  if (error) noticeTimer = setTimeout(() => { view.hidden = true; }, 6000);
+});
+/** Say briefly why something could not start. */
+function notice(text) {
+  clearTimeout(noticeTimer);
+  const { hidden } = view, label = $('agentCameraText').textContent;
+  view.classList.add('is-error'); $('agentCameraText').textContent = text; view.hidden = false;
+  noticeTimer = setTimeout(() => { view.classList.remove('is-error'); $('agentCameraText').textContent = label; view.hidden = hidden; }, 6000);
+}
+
+// The transcript folds away completely; a dot says a reply landed in it meanwhile.
+const thread = $('agentThread');
+const threadHidden = () => document.body.classList.contains('thread-hidden');
+function showThread(show) {
+  document.body.classList.toggle('thread-hidden', !show);
+  thread.setAttribute('aria-expanded', String(show));
+  thread.title = show ? 'Hide Conversation' : 'Show Conversation';
+  thread.setAttribute('aria-label', thread.title);
+  if (!show) return;
+  thread.classList.remove('has-new');
+  $('chatMessages').scrollTop = $('chatMessages').scrollHeight;
+}
+thread.addEventListener('click', () => {
+  showThread(threadHidden());
+  localStorage.setItem(THREAD_KEY, threadHidden() ? 'hidden' : 'shown');
+});
+const markNew = () => { if (threadHidden()) thread.classList.add('has-new'); };
+on('end', markNew); on('fail', markNew);
+on('newchat', () => thread.classList.remove('has-new'));
+showThread(!threadHidden());
+
 const tts = $('toggleTTS');
 const showMute = () => {
   mute.setAttribute('aria-pressed', String(!tts.checked));
-  mute.title = tts.checked ? 'Turn the voice off' : 'Turn the voice on';
+  mute.title = tts.checked ? 'Turn Voice Off' : 'Turn Voice On';
   mute.setAttribute('aria-label', mute.title);
 };
 if (tts) {

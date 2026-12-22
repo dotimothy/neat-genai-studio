@@ -256,9 +256,20 @@ sidebar. Both methods stop the UI and model server cleanly, just like
 ### Agent view and chat view
 The web UI opens in the **agent view**: a persona made of the Neat mark's facets
 that listens, thinks and speaks its replies. **Agent | Chat** in the header
-switches to the text chat with the full metrics; the browser remembers the
+switches to the text chat; the browser remembers the
 choice.
 
+- **Go Live** keeps the conversation open: it listens, answers, and listens again
+  until you press **End Live**. Talk over an answer to interrupt it. It relies on the
+  browser's echo cancellation; with loud speakers, a headset works better.
+- **Your words appear while you speak.** The clip so far is transcribed on the board
+  about once a second; words still in doubt are faint. The question itself is
+  transcribed once more when you finish.
+- **To stop an answer**, press **Stop**, the red button in the message box, or **Esc**.
+- **It acts out the conversation**: it cups an ear to listen, thinks with a hand on its
+  chin (each reasoning token sends a spark through the seams), presents statements,
+  gets curious with questions and excited with exclamations. A few English words have
+  a gesture of their own ("first", "never", "hello"); see `gestures.js`.
 - **Type, or press the microphone and talk.** In the agent view the question is
   sent when you pause for about a second; pressing the microphone again sends it
   at once. The browser needs `https` (the default) to allow the microphone.
@@ -271,8 +282,16 @@ choice.
 - **The list on the left is what the Studio did for this turn**: transcribed the
   question, looked at the image, searched your documents, reasoned, wrote, spoke,
   each with its measured time or rate.
-- The speaker button turns the voice off; **Stop** interrupts, and so does sending
-  another message.
+- **Live metrics** run along the top: transcription, first token, tokens per second
+  (counted live while the reply is written, then replaced by the server's own
+  measurement), first audio and real-time factor.
+- **The camera button in the message box** turns the camera on and off. While it is on,
+  its picture shows beside the persona and every question includes what it sees. In the
+  agent view it starts off. **Take Photo** asks about a single shot either way.
+- The speech-bubble button hides the conversation, leaving only the persona and
+  the message box; a dot on it marks a reply you have not seen. The browser
+  remembers the choice.
+- The speaker button turns the voice off. Sending another message also interrupts.
 
 The view needs WebGL and lowers its resolution on slow GPUs. Without WebGL the
 Studio shows the chat view. With the system's *reduce motion* setting on, the
@@ -1181,7 +1200,7 @@ Then test the browser UI:
 - RAG helper: `src/python/rag/create_db.py`, `src/python/rag/vectordb.py`, `src/python/rag/vectordb_worker.py`
 - RAG sample document: `src/common/rag/neat.md`
 - UI assets: `src/python/ui/templates/`, `src/python/ui/static/` (including `static/vendor/` and `static/fonts/`), `src/python/ui/assets/`
-- Agent view: `src/python/ui/static/persona/` (`lipsync.js` waveform to mouth shapes, `persona.js` the three.js figure, `stage.js` page wiring); `scripts/persona/build_bust.mjs` regenerates the figure. three.js 0.188.0 (MIT) is vendored in `static/vendor/three/`, bundled from the npm package with `esbuild three/build/three.module.js --bundle --format=esm --minify`
+- Agent view: `src/python/ui/static/persona/` (`lipsync.js` waveform to mouth shapes, `persona.js` the three.js figure, `arms.js` and `gestures.js` its hands, `space.js` the stars, `livewords.js` the live transcript, `stage.js` page wiring); `scripts/persona/build_bust.mjs` regenerates the figure. three.js 0.188.0 (MIT) is vendored in `static/vendor/three/`, bundled from the npm package with `esbuild three/build/three.module.js --bundle --format=esm --minify`
 - TLS certificates: generated at runtime under `.local-certs/` at the app root
 - SiMaSentry Solutions harnesses (vendored from `apps-llima-harnesses`): `src/python/ui/harnesses/`
 - Manual API scripts: `src/python/ui/apitest/`
