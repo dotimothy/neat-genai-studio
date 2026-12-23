@@ -10,7 +10,7 @@
 import { writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { clamp, cone, dist, ell, shell, smax, smin, smooth } from './sculpt.mjs';
+import { clamp, cone, dist, ell, poloCollar, shell, smax, smin, smooth } from './sculpt.mjs';
 
 const WHO = process.argv[2] || 'person';
 const OUT = process.argv[3] || resolve(dirname(fileURLToPath(import.meta.url)),
@@ -57,7 +57,7 @@ function personTorso(p) {
   return d;
 }
 
-const PERSON = { skin: personSkin, hair: personHair, torso: personTorso, neck: .375, collar: { gap: .20, r: .455, fall: .20, tip: .17 }, parts: () => [] };
+const PERSON = { skin: personSkin, hair: personHair, torso: personTorso, neck: .375, polo: { r: .418, back: -1.13, dip: .58, width: .18 }, parts: () => [] };
 const shape = WHO === 'person' ? PERSON : (await import(`./${WHO}.mjs`)).default(PERSON);
 const { skin, hair, torso: torsoField } = shape, eyes = { up: .056, dn: .040, out: .092, under: .070, ...shape.eyes };
 const headField = (p) => Math.min(skin(p), hair(p));
@@ -132,9 +132,9 @@ const torso = shell({ field: torsoField, center: TORSO_C, floor: -.86, fixed: []
 torso.tris = torso.tris.filter((t) => t.every((i) => torso.pts[i][1] > -3.75)
   && !t.every((i) => torso.pts[i][1] > -1.62 && Math.hypot(torso.pts[i][0], torso.pts[i][2] + .24) < .45));      // the neck comes through
 
-// The collar: a band that rises around the neck and folds over, open in front.
-const collar = { pts: [], tags: [], tris: [] };
-{
+// The collar: a polo's, or a band that rises around the neck and folds over, open in front.
+const collar = shape.polo ? { ...poloCollar({ skin, torso: torsoField, ...shape.polo }), tags: [] } : { pts: [], tags: [], tris: [] };
+if (shape.collar) {
   const U = 56, V = 9, { gap: GAP, r: R, fall, tip: point } = shape.collar;
   for (let i = 0; i <= U; i++) for (let j = 0; j <= V; j++) {
     const a = GAP + (i / U) * (2 * Math.PI - 2 * GAP), front = (Math.cos(a) + 1) / 2, tip = Math.exp(-(((Math.min(a, 2 * Math.PI - a) - GAP) / .34) ** 2));
@@ -157,7 +157,7 @@ const v = [], tag = [], tri = [], region = [], mask = [];
 for (const [r, mesh, c0] of [[0, head, HEAD_C], [1, neck, null], [4, torso, TORSO_C], [7, collar, [0, -1.45, -.22]],
   ...shape.parts(onFace).map((m) => [m.region, { ...m, tags: m.pts.map(() => m.tag || '') }, null])]) {
   const base = v.length;
-  mesh.pts.forEach((p, i) => { v.push(r >= 4 && mesh.tag !== 'stiff' ? [p[0], p[1] + LIFT, p[2]] : p); tag.push(mesh.tags[i]); mask.push(r ? 0 : Math.round(100 * clamp((skin(p) - hair(p)) / .035 + .15, 0, 1))); });
+  mesh.pts.forEach((p, i) => { v.push(r >= 4 && mesh.tag !== 'stiff' ? [p[0], p[1] + LIFT, p[2]] : p); tag.push(mesh.tags[i] || ''); mask.push(r ? 0 : Math.round(100 * clamp((skin(p) - hair(p)) / .035 + .15, 0, 1))); });
   for (let t of mesh.tris) {
     const [a, b, c] = t.map((i) => mesh.pts[i]), m = [0, 1, 2].map((k) => (a[k] + b[k] + c[k]) / 3 - (c0 ? c0[k] : 0));
     const n = [(b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1]),

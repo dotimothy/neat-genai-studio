@@ -1,6 +1,6 @@
 // Neat's counterpart, made of the same shards: a finer face, a bob that is longer
 // at the front, narrower shoulders. Built by build_bust.mjs.
-import { cone, ell, join, lock, mirrored, smax, smin, smooth } from './sculpt.mjs';
+import { cone, ell, join, lock, mirrored, poloCollar, smax, smin, smooth } from './sculpt.mjs';
 import { SLIM, slimmer } from './feminine.mjs';
 
 function skin(p) {
@@ -33,5 +33,5 @@ function hair(p) {
 const SIDE = [[.46, .66, .06, .03, .06], [.600, .46, .05, .10, .22], [.690, .14, .03, .115, .29], [.710, -.20, .03, .120, .31], [.690, -.50, .06, .115, .29], [.640, -.74, .13, .075, .20], [.610, -.88, .20, .012, .03]];
 const BACK = [[0, .24, -.52, .30, .20], [0, -.02, -.47, .64, .37], [0, -.32, -.45, .66, .36], [0, -.58, -.43, .56, .28], [0, -.68, -.41, .22, .10]];
 const body = (neat) => slimmer(neat.torso);
-export default (neat) => ({ skin, hair, torso: body(neat), slim: SLIM, shirt: true, neckline: .350, tones: { 1: '#2a2350', 2: '#d69ba6' },
-  parts: () => [neat.neckTube(.266), neat.neckband(skin, body(neat), .350), { region: 1, tag: 'stiff', ...join([lock(SIDE, 9, .22), lock(mirrored(SIDE), 9, .22), lock(BACK, 13, .12)]) }] });
+export default (neat) => ({ skin, hair, torso: body(neat), slim: SLIM, shirt: true, tones: { 1: '#2a2350', 2: '#d69ba6' },
+  parts: () => [neat.neckTube(.266), poloCollar({ skin, torso: body(neat), r: .316, ...neat.POLO }), { region: 1, tag: 'stiff', ...join([lock(SIDE, 9, .22), lock(mirrored(SIDE), 9, .22), lock(BACK, 13, .12)]) }] });

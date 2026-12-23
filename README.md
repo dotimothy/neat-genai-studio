@@ -287,8 +287,8 @@ choice.
   also talk with its hands, which is off by default. A few English words then have
   a gesture of their own ("first", "never", "hello"); see `gestures.js`.
   **Settings → Appearance → Agent view: hand gestures** turns them on.
-- **Seven characters**: Neat and Nova, made of shards, in a white SiMa.ai T-shirt;
-  Timothy and Tessa, realistic ones in a SiMa.ai polo; Whitmore and Winifred, butlers in
+- **Seven characters**: Neat and Nova, made of shards, in the white SiMa.ai polo;
+  Timothy and Tessa, realistic ones in the same polo; Whitmore and Winifred, butlers in
   full livery; and SiMaSuperman, a caped hero with the mark on a chip across the chest.
   Switch in **Settings → Appearance → Agent view: character**, or with the person
   button at the top right of the stage. The browser remembers the choice. With

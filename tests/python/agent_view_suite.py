@@ -9,7 +9,6 @@ is installed).
 from __future__ import annotations
 
 import json
-import math
 import re
 import shutil
 import subprocess
@@ -123,18 +122,20 @@ class CastTests(unittest.TestCase):
                     self.assertEqual(len(bust["mask"]), count)
                     self.assertIn(f"  {bust.get('look', 'person')}: look({{", looks)
 
-    def test_the_shard_characters_wear_a_t_shirt(self):
-        for file in ("bust.json", "nova.json"):
+    def test_the_polo_opens_in_a_v(self):
+        for file in ("bust.json", "nova.json", "person.json", "tessa.json"):
             with self.subTest(sculpt=file):
                 bust = json.loads(_read(PERSONA / file))
-                self.assertTrue(bust["shirt"])
-                band = {v for t, r in enumerate(bust["region"]) if r == 7 for v in bust["triangles"][t * 3:t * 3 + 3]}
-                points = [bust["positions"][v * 3:v * 3 + 3] for v in band]
-                # The neckband goes all the way round, and dips in front.
-                turns = sorted({round(math.degrees(math.atan2(x, z + 205))) for x, _, z in points})
-                self.assertLess(max(b - a for a, b in zip(turns, turns[1:])), 12)
-                top = lambda side: max(y for x, y, z in points if abs(x) < 60 and (z + 205) * side > 0)
-                self.assertGreater(top(-1) - top(1), 250)          # thousandths
+                collar = {v for t, r in enumerate(bust["region"]) if r == 7 for v in bust["triangles"][t * 3:t * 3 + 3]}
+                points = [bust["positions"][v * 3:v * 3 + 3] for v in collar]
+                # High behind the neck, down to a point in front.
+                top = lambda side: max(y for x, y, z in points if abs(x) < 60 and (z + 200) * side > 0)
+                self.assertGreater(top(-1) - top(1), 400)          # thousandths
+        # The painted opening follows the sculpted fold.
+        for script, sculptor in (("persona.js", "build_bust.mjs"), ("person.js", "build_person.mjs")):
+            back, dip = re.search(r"belowNeckline\('\w+', (-[\d.]+), ([\d.]+)\)", _read(PERSONA / script)).groups()
+            made = _read(ROOT / "scripts" / "persona" / sculptor)
+            self.assertEqual([float(back), float(dip)], [float(x) for x in re.search(r"back: (-[\d.]+), dip: ([\d.]+)", made).groups()])
 
     def test_hands_rest_unless_asked_for(self):
         self.assertIn("hands.checked = localStorage.getItem(HANDS_KEY) === 'on'", _read(PERSONA / "stage.js"))

@@ -96,28 +96,28 @@ ${look.clothes}    } else base *= .97 + .06 * noise(p * 11.);
     #include <colorspace_fragment>
   }`;
 
-/** A white polo shirt with the logo on the chest. */
+/** How far below the fold of a polo collar a point on the shirt is: `neckline` in
+ *  scripts/persona/sculpt.mjs. Negative inside the open V. */
+export const belowNeckline = (p, back, dip) => `(${num(back)} - ${num(dip)} * pow(1. - abs(atan(${p}.x, ${p}.z + .20)) / 3.14159, 3.) - ${p}.y)`;
+
+/** A white polo shirt, as SiMa.ai people wear it: soft, with a faint placket and
+ *  the logo on the chest. */
 export const POLO = /* glsl */`      if (vKind < 7.5) p.y -= .13;                                                                // LIFT in build_person.mjs
-      base = lin(vec3(.945, .955, .960)); gloss = .03; power = 8.; wrap = .5; fuzz = .10;
-      base *= .965 + .05 * noise(p * 150.);                                                       // piqué
+      base = lin(vec3(.870, .878, .885)); gloss = .02; power = 8.; wrap = .55; fuzz = .05;
+      base *= .975 + .04 * noise(p * 150.);                                                       // piqué
       if (vKind < 6.5) {
         // Soft folds, the open neck, the placket with its buttons, the logo.
-        n = normalize(n + .10 * vec3(noise(p * vec3(5., 2.2, 4.)) - .5, noise(p * vec3(3., 2., 4.) + 7.) - .5, 0.));
-        shade *= .97 + .06 * noise(p * vec3(6., 2.4, 5.));
-        float ahead = smoothstep(-.1, .1, p.z), open = ahead * smoothstep(.012, -.012, ax - .34 * smoothstep(-1.88, -1.36, p.y)) * step(-1.88, p.y);
-        float strip = ahead * smoothstep(-2.52, -2.50, p.y) * (1. - open);
-        shade *= 1. - .22 * strip * smoothstep(.010, .003, abs(ax - .095));
-        shade *= 1. - .20 * ahead * smoothstep(.012, .004, abs(p.y + 2.51)) * step(ax, .095);
-        for (int i = 0; i < 2; i++) {
-          float r = length(p.xy - vec2(0., -1.98 - .30 * float(i)));
-          base = mix(base, lin(vec3(.86, .875, .88)), ahead * smoothstep(.030, .026, r));
-          shade *= 1. - .35 * ahead * smoothstep(.007, .002, abs(r - .029));
-        }
-        base = mix(base, skin * .92, open); shade *= 1. - .30 * open; gloss = mix(gloss, .12, open);
-        vec2 q = (p.xy - vec2(.17, -2.00)) / vec2(.55, .129);
-        if (ahead > .5 && q.x > 0. && q.x < 1. && q.y > 0. && q.y < 1.) { vec4 l = texture2D(uLogo, q); base = mix(base, l.rgb, l.a); }
-      } else if (vKind < 7.5) shade *= .97 + .03 * sin(p.y * 260.);                              // ribbed collar
-      else shade *= 1. - .16 * smoothstep(.012, .004, abs(p.y - .56)) - .05 * step(.56, p.y) * (.5 + .5 * sin(p.x * 180.));   // cuff
+        n = normalize(n + .16 * vec3(noise(p * vec3(4., 1.8, 4.)) - .5, noise(p * vec3(2.6, 1.8, 4.) + 7.) - .5, 0.));
+        shade *= .95 + .09 * noise(p * vec3(4.5, 1.8, 5.));
+        float below = ${belowNeckline('p', -1.13, .58)}, ahead = smoothstep(-.1, .1, p.z), open = ahead * smoothstep(.006, -.006, below);
+        float strip = ahead * smoothstep(-2.36, -2.34, p.y) * (1. - open);
+        shade *= 1. - .10 * strip * smoothstep(.008, .002, abs(ax - .078)) - .12 * strip * smoothstep(.006, .001, abs(p.x - .012)) * step(p.y, -1.70);
+        shade *= 1. - .09 * ahead * smoothstep(.009, .003, abs(p.y + 2.35)) * step(ax, .078);
+        for (int i = 0; i < 2; i++) shade *= 1. - .14 * ahead * smoothstep(.007, .002, abs(length(p.xy - vec2(.0, -1.92 - .24 * float(i))) - .019));
+        base = mix(base, skin * (.97 + .06 * noise(p * 11.)), open); shade = mix(shade, .56, open); gloss = mix(gloss, .12, open);
+        vec2 q = (p.xy - vec2(.24, -2.02)) / vec2(.50, .117);
+        if (ahead > .5 && q.x > 0. && q.x < 1. && q.y > 0. && q.y < 1.) { vec4 l = texture2D(uLogo, q); base = mix(base, l.rgb, l.a * .94); }
+      } else if (vKind > 7.5) shade *= 1. - .10 * smoothstep(.010, .003, abs(p.y - .57));          // the sleeve's hem
 `;
 
 /** The logo for the chest, from the Studio's own icon. */

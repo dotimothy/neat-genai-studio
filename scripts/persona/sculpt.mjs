@@ -110,3 +110,31 @@ export const lock = (path, sides, rough = 0) => {
   return { pts, tris: tris.map(([a, b, c]) => [a, c, b]) };        // facing outwards
 };
 export const mirrored = (path) => path.map(([x, ...rest]) => [-x, ...rest]);
+
+/** A soft polo collar, after the shirts SiMa.ai people wear: the fold runs from
+ *  high on the back of the neck down to a V in front, and two thin leaves lie flat
+ *  on the shirt beside it. `neckline` is the fold's height at angle a (0 in front);
+ *  person.js has the same curve in GLSL. */
+export const NECK_Z = -.20;
+export const neckline = (a, { back, dip }) => back - dip * (1 - Math.abs(Math.atan2(Math.sin(a), Math.cos(a))) / Math.PI) ** 3;
+export function poloCollar({ skin, torso, r, back, dip, width, sides = 64 }) {
+  const ROWS = sides < 50 ? [-1, 0, .07, .40, .75, .96, 1] : [-1, -.3, 0, .07, .2, .4, .6, .8, .95, 1], GAP = .05, pts = [], tris = [], V = ROWS.length;
+  const field = (p) => Math.min(torso(p), skin(p)), e = .004;
+  for (let i = 0; i <= sides; i++) for (const v of ROWS) {
+    const a = GAP + i / sides * (2 * Math.PI - 2 * GAP), side = Math.sign(Math.sin(a)) || 1, s = 1 - Math.abs(Math.atan2(Math.sin(a), Math.cos(a))) / Math.PI;
+    const lat = smooth(.30, .85, s), w = width * (1 + .35 * lat), roll = Math.min(1, Math.max(0, v) * 5), out = r + (v < 0 ? .045 * v * (1 - lat) - .004 : .022 * Math.sin(roll * Math.PI / 2));
+    let p = [Math.sin(a) * out, neckline(a, { back, dip }) + (v < 0 ? v * .26 * (1 - lat) : .012 * Math.sin(roll * Math.PI)), NECK_Z + Math.cos(a) * out];
+    for (let k = 0; k < 80 && field(p) < (v < 0 ? .006 : .020); k++) p = [p[0] + Math.sin(a) * .006, p[1], p[2] + Math.cos(a) * .006];
+    if (v > .07) {
+      p[0] += side * lat * w * v * .85; p[1] -= w * v * (1 - .62 * lat);
+      const lift = v === 1 ? .006 : .024;
+      for (let k = 0; k < 14; k++) {              // settle on the cloth
+        const f = field(p), g = [0, 1, 2].map((n) => (field(p.map((x, m) => x + (m === n ? e : 0))) - f) / e), l = Math.hypot(...g) || 1;
+        p = p.map((x, n) => x + g[n] / l * (lift - f) * .7);
+      }
+    }
+    pts.push(p);
+  }
+  for (let i = 0; i < sides; i++) for (let j = 0; j + 1 < V; j++) { const q = i * V + j; tris.push([q, q + 1, q + V], [q + 1, q + V + 1, q + V]); }
+  return { region: 7, pts, tris };
+}

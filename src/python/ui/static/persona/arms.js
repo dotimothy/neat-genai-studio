@@ -53,7 +53,7 @@ export class Arm {
     // The upper arm spans from the shoulder to wherever the elbow is: one unit long, stretched to fit.
     this.upper = joint(this.root, this.shoulder.x, this.shoulder.y, this.shoulder.z, [[0, 0, 0, .29, .27], [0, .25, 0, .28, .26], [0, .5, 0, .25, .235], [0, .76, 0, .22, .21], [0, 1, 0, .20, .19]], false, 'sleeve');
     if (smooth && !long) {               // a short sleeve over it
-      const cuff = new THREE.Mesh(skin(smoothLimb([[0, -.02, 0, .33, .33], [0, .2, 0, .335, .325], [0, .42, 0, .325, .31], [0, .62, 0, .315, .30]], false, 24), 'cuff'), material);
+      const cuff = new THREE.Mesh(skin(smoothLimb([[0, -.02, 0, .298, .292], [0, .2, 0, .302, .292], [0, .42, 0, .294, .282], [0, .62, 0, .290, .278]], false, 24), 'cuff'), material);
       cuff.frustumCulled = false; this.upper.add(cuff);
     }
     this.reach = new THREE.Vector3();

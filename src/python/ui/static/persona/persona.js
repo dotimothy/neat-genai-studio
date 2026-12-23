@@ -9,7 +9,7 @@ import * as THREE from 'three';
 import { Arm } from './arms.js';
 import { GESTURES, gestureFor } from './gestures.js';
 import { LOOKS } from './looks.js';
-import { KIND, logoTexture, softNormals } from './person.js';
+import { KIND, logoTexture, softNormals, belowNeckline } from './person.js';
 import { Space } from './space.js';
 
 // The Neat mark's facets: [light half, dark half] of each point of the star.
@@ -88,7 +88,7 @@ const VERT = /* glsl */`
 
 const FRAG = /* glsl */`
   precision highp float;
-  uniform float uTime, uLight, uThink, uListen, uDim, uHollow, uFlash, uShirt; uniform sampler2D uLogo; uniform float uWave[${WAVE}];
+  uniform float uTime, uLight, uThink, uListen, uDim, uHollow, uFlash, uShirt; uniform vec3 uSkin; uniform sampler2D uLogo; uniform float uWave[${WAVE}];
   uniform vec4 uSpark[${SPARKS}];
   uniform vec3 uVoice, uSeam, uRim;
   varying vec3 vColor, vBary, vView, vAt, vRest; varying float vDist, vKind, vFade, vRand, vFlight;
@@ -106,30 +106,23 @@ const FRAG = /* glsl */`
     float k = max(dot(n, key), 0.), f = max(dot(n, fill), 0.);
     float rim = pow(1. - max(dot(n, v), 0.), 2.6);
     float spec = pow(max(dot(n, normalize(key + v)), 0.), 38.);
-    // A white T-shirt: the ribbed neckband with its seam (the curve is topEdge in
-    // scripts/persona/build_bust.mjs), and the logo on the chest.
+    // A white polo shirt: skin in the open V, a faint placket, the logo on the chest.
     float shirt = uShirt * step(3.5, vKind) * (1. - step(4.5, vKind) * step(vKind, 6.5)), onShirt = shirt * step(vKind, 4.5) * step(-.30, vRest.z);
     vec3 paint = vColor;
-    if (shirt > .5) {
-      float a = atan(vRest.x, vRest.z + .205), under = -1.10 - .34 * pow((cos(a) + 1.) / 2., 2.) - vRest.y;
-      if (vKind > 6.5) {
-        float rib = a * 120., seen = 1. - smoothstep(.8, 2.6, fwidth(rib));
-        paint *= 1. - .13 * seen * (.5 + .5 * cos(rib)) * smoothstep(.0, .02, under);
-        paint *= 1. - .16 * smoothstep(.080, .100, under);
-      } else {
-        float below = under - .105;
-        paint *= 1. - .30 * smoothstep(.055, .0, below);
-        paint *= 1. - .16 * smoothstep(.007, .003, abs(below - .062)) * step(.35, fract(a * 26.));
-      }
-    }
     if (onShirt > .5) {
-      vec2 q = (vRest.xy - vec2(.20, -2.02)) / vec2(.64, .150);
+      float below = ${belowNeckline('vRest', -1.08, .54)}, ax = abs(vRest.x), strip = step(0., below) * step(-2.24, vRest.y);
+      paint *= 1. - .10 * strip * smoothstep(.008, .002, abs(ax - .078)) - .12 * strip * smoothstep(.006, .001, abs(vRest.x - .012));
+      paint *= 1. - .10 * smoothstep(.009, .003, abs(vRest.y + 2.24)) * step(ax, .078);
+      for (int i = 0; i < 2; i++) paint *= 1. - .16 * smoothstep(.007, .002, abs(length(vRest.xy - vec2(0., -1.80 - .24 * float(i))) - .019));
+      if (below < 0.) paint = uSkin * .92;
+      vec2 q = (vRest.xy - vec2(.24, -1.98)) / vec2(.50, .117);
       if (q.x > 0. && q.x < 1. && q.y > 0. && q.y < 1.) { vec4 l = texture2D(uLogo, q); paint = mix(paint, l.rgb, l.a); }
     }
     vec3 c = paint * (.07 + 1.02 * k * k * (1.6 - .6 * k) + .20 * f + .25 * uLight);
     // Skin is lit softly, so the face has no hard hollows.
     float soft = (vKind < .5 || vKind > 1.5 && vKind < 3.5 || vKind > 5.5 || shirt > .5) ? 1. : 0.;
     c = mix(c, paint * (.36 + .52 * pow(dot(n, key) * .5 + .5, 1.5) + .12 * f + .12 * uLight), soft * .8);
+    if (shirt > .5 && vKind > 6.5) c = mix(c, paint * .74, .65);              // a soft collar, not facets
     c += spec * mix(.30, .12, soft) * mix(vec3(1.), vColor * 1.6, .78);
     c += rim * uRim * (.45 + .4 * max(dot(n, back), 0.));
     // Seams between shards: a hairline at rest, lit by the voice as it travels
@@ -138,7 +131,7 @@ const FRAG = /* glsl */`
     float seam = 1. - min(min(e.x, e.y), e.z);
     float heard = wave(vDist) * exp(-vDist * .42);
     float quiet = vKind < .5 || vKind > 1.5 && vKind < 2.5 || vKind > 4.5 || shirt > .5 ? .16 : .55;
-    if (shirt > .5 && vKind > 6.5) quiet = .03;                              // the band is cloth, not shards
+    if (shirt > .5) quiet = vKind > 6.5 ? .02 : .09;                         // cloth: quieter than skin
     if (vKind > 2.5 && vKind < 3.5) quiet = .26;
     c = mix(c, uSeam, seam * quiet * mix(1., .55, uLight));
     c += uVoice * heard * (seam * mix(.22, .72, smoothstep(.5, 1.6, vDist)) + .05 + .16 * step(.86, vRand));
@@ -325,7 +318,7 @@ export class Persona {
     }
     this.uniforms = {
       uTime: { value: 0 }, uThink: { value: 0 }, uAssemble: { value: 0 }, uDrift: { value: this.calm ? 0 : 1 },
-      uLoose: { value: this.person ? 0 : 1 }, uLogo: { value: this.look?.logo || this.shirt ? logoTexture() : null }, uShirt: { value: this.shirt ? 1 : 0 },
+      uLoose: { value: this.person ? 0 : 1 }, uLogo: { value: this.look?.logo || this.shirt ? logoTexture() : null }, uShirt: { value: this.shirt ? 1 : 0 }, uSkin: { value: new THREE.Color('#b4c3d6') },
       uCloud: { value: 1 }, uSwirl: { value: 0 }, uFlash: { value: 0 },
       uHollow: { value: 1 }, uLevel: { value: 0 }, uLight: { value: 0 }, uListen: { value: 0 }, uDim: { value: 0 }, uWave: { value: this.wave },
       uSpark: { value: Array.from({ length: SPARKS }, () => new THREE.Vector4(0, 0, 0, -1)) },
@@ -364,7 +357,8 @@ export class Persona {
     const facing = Math.max(0, N.z);                          // 1: towards the viewer
     const own = clamp(tone[1] * facing ** (skin ? 1.4 : .8) + (1 - tone[2]) * .6 + (r[3] - .5) * .16, 0, 1);
     if (this.shirt && (region === REGION.BODY || region === REGION.COLLAR)) {       // white cloth: the mark's colours only tint it
-      c.lerp(tint.set('#f3f7f7'), clamp(.62 + .34 * own, 0, .96)).multiplyScalar(.93 + .07 * r[2]);
+      if (region === REGION.COLLAR) c.set('#dfe4e9');
+      else c.lerp(tint.set('#dfe4e9'), clamp(.74 + .24 * own, 0, .97)).multiplyScalar(.95 + .05 * r[2]);
       return;
     }
     c.lerp(tint.set(this.tones[region] || tone[0]), own);
