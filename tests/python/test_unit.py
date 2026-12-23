@@ -35,6 +35,13 @@ TESTS_DIR = Path(__file__).resolve().parent
 if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
 
+from agent_view_suite import (  # noqa: E402,F401
+    AgentPageTests,
+    BustTests as AgentBustTests,
+    CastTests as AgentCastTests,
+    PersonTests as AgentPersonTests,
+    LipSyncTests as AgentLipSyncTests,
+)
 from asr_switching_suite import (  # noqa: E402
     AsrSwitchingTests,
     AsrWarmupBehaviourTests,
@@ -70,6 +77,11 @@ from cli_think_suite import (  # noqa: E402,F401
     ThinkSplitterTests as CliThinkSplitterTests,
 )
 from asr_metadata_suite import AsrMetadataTests  # noqa: E402,F401
+from language_suite import (  # noqa: E402,F401
+    AskForLanguageTests,
+    DetectLanguageTests,
+    SpokenLanguageTests,
+)
 from supertonic_platform3_suite import (  # noqa: E402,F401
     BatchAxisTests as SupertonicBatchAxisTests,
     ModelAssetsTests as SupertonicModelAssetsTests,
@@ -99,6 +111,17 @@ from supertonic_tts_suite import (  # noqa: E402,F401
     SegmentTextTests as SupertonicSegmentTextTests,
     VendoredRuntimeTests as SupertonicVendoredRuntimeTests,
 )
+from kokoro_suite import (  # noqa: E402,F401
+    DiscoveryTests as KokoroDiscoveryTests,
+    EngineTests as KokoroEngineTests,
+    InstallerTests as KokoroInstallerTests,
+    RouterTests as KokoroRouterTests,
+    TextTests as KokoroTextTests,
+    VendoredPackageTests as KokoroVendoredPackageTests,
+    VoiceTests as KokoroVoiceTests,
+    WorkerProcessTests as KokoroWorkerProcessTests,
+)
+from restart_suite import RestartTests, SplashTests  # noqa: E402,F401
 from voice_catalog_suite import (  # noqa: E402,F401
     test_catalog_has_simple_licenses_and_pinned_sources,
     test_catalog_rejects_blocked_license,

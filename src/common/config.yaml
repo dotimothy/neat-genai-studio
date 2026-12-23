@@ -66,6 +66,9 @@ app:                         # Assistant web app settings.
     supertonic:              # Supertonic 3, the MLA engine installed by setup.sh (optional).
       models_root: /media/nvme/supertonic-tts/models   # Downloaded model files.
       venv: ""                                          # Runtime venv setup.sh built; empty = ./.venv-supertonic.
+    kokoro:                  # Kokoro, a second MLA engine (optional; INSTALL_KOKORO=1 ./setup.sh).
+      models_root: /media/nvme/kokoro-tts              # Downloaded model files.
+      venv: ""                                          # Runtime venv setup.sh built; empty = ./.venv-kokoro.
 
   rag:                       # Retrieval-augmented generation settings.
     enabled: false                             # Enable document retrieval.

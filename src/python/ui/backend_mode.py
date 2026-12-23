@@ -22,6 +22,7 @@ API_PREFIXES = (
     "/tts/",         # preferred TTS engine
     "/piperplus/",   # Piper Plus voice selection
     "/supertonic/",  # Supertonic voice selection
+    "/kokoro/",      # Kokoro voice selection
     "/voices/",      # piper-tts voice selection
 )
 API_EXACT = ("/", "/health", "/voices", "/shutdown", "/favicon.ico")
@@ -29,7 +30,7 @@ API_EXACT = ("/", "/health", "/voices", "/shutdown", "/favicon.ico")
 # Paths that may answer cross-origin browser requests when CORS is enabled:
 # the API surface, never /shutdown.
 CORS_PREFIXES = ("/v1/", "/audio/", "/models/", "/benchmark/", "/tts/",
-                 "/piperplus/", "/supertonic/", "/voices/")
+                 "/piperplus/", "/supertonic/", "/kokoro/", "/voices/")
 CORS_EXACT = ("/health", "/voices")
 
 CORS_METHODS = "GET, POST, OPTIONS"

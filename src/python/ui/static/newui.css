@@ -378,8 +378,15 @@ body.spectrum-accents .bench-stats-metric { color: var(--accent-strong); }
   transition: transform .18s ease;
 }
 .input-container.attach-open .attach-toggle .attach-plus { transform: rotate(45deg); }
+/* The live camera switch: struck through while off, lit while running. */
+.camera-toggle { color: var(--text-2); padding: 0; }
+.camera-toggle.is-on { color: var(--accent); background: var(--accent-weak); border-color: color-mix(in srgb, var(--accent) 50%, var(--border)); }
+.camera-toggle.is-on .camera-toggle-off { display: none; }
 #sendButton { background: var(--accent); }
 #sendButton:hover { background: var(--accent-strong); }
+body.responding .message-input:placeholder-shown ~ .input-buttons #sendButton { background: var(--err); }
+body.responding .message-input:placeholder-shown ~ .input-buttons #sendButton img { display: none; }
+body.responding .message-input:placeholder-shown ~ .input-buttons #sendButton::before { content: ""; width: 13px; height: 13px; border-radius: 3px; background: #fff; }
 #sendButton img { opacity: 1; filter: brightness(0) invert(1); }
 .input-button:disabled { opacity: .4; cursor: not-allowed; }
 .input-button.recording { background: color-mix(in srgb, var(--err) 18%, transparent); border-color: var(--err); animation: rec-pulse 1.3s ease infinite; }
@@ -1205,7 +1212,8 @@ body.solutions-open { overflow: hidden; }
   .model-name-pill.header-pill { max-width: 44vw; }
   .mobile-only { display: grid; }
 
-  .workspace { position: relative; }
+  /* clip: the closed drawer waits off-screen, and phones zoomed out to show it. */
+  .workspace { position: relative; overflow-x: clip; }
   .side-rail {
     position: absolute; top: 0; right: 0; height: 100%;
     width: min(90vw, 380px);
@@ -1258,6 +1266,7 @@ body.solutions-open { overflow: hidden; }
 
   /* Composer: tuck Snap + Upload behind the "+" so the text field keeps room. */
   body:not(.llm-only) .attach-toggle { display: grid; }
+  .input-container:not(.attach-open) #cameraToggleButton:not(.is-on),
   .input-container:not(.attach-open) #snapChatButton,
   .input-container:not(.attach-open) #uploadButton { display: none; }
 }
@@ -1365,6 +1374,11 @@ body.solutions-open { overflow: hidden; }
 }
 .rail-shutdown-btn:hover { color: var(--err); border-color: color-mix(in srgb, var(--err) 55%, var(--border)); }
 .rail-shutdown-btn:disabled { opacity: .55; cursor: default; }
+.rail-restart-btn:hover { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, var(--border)); }
+.settings-restart { margin-top: auto; border-color: var(--border); }
+.shutdown-overlay.is-restarting .shutdown-icon { color: var(--accent); animation: restart-turn 1.6s linear infinite; }
+@keyframes restart-turn { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) { .shutdown-overlay.is-restarting .shutdown-icon { animation: none; } }
 .shutdown-overlay {
   position: fixed; inset: 0; z-index: 9999; display: flex; align-items: center; justify-content: center;
   background: color-mix(in srgb, var(--bg, #0b0d10) 88%, transparent); backdrop-filter: blur(4px);
@@ -1447,6 +1461,7 @@ body.solutions-open { overflow: hidden; }
     background: var(--surface-2); border-color: var(--border);
   }
   .settings-tab.is-active { background: var(--accent); color: var(--accent-contrast); border-color: transparent; }
+  .settings-restart { margin-top: 0; }
   .settings-tab-content { padding: 16px 15px calc(20px + env(safe-area-inset-bottom)); }
   /* 16px controls stop iOS from zooming the whole page on focus. */
   #settingsModal .setting-select, #settingsModal .setting-input { font-size: 16px; }
@@ -1496,6 +1511,8 @@ body.solutions-open { overflow: hidden; }
    reach Settings), and a persisted collapsed state would zero its width and
    make the drawer — and Settings — unreachable. */
 @media (min-width: 761px) {
+  /* At the window's edge the handle stays inside it, or the page scrolls sideways. */
+  body.rail-collapsed .rail-collapse-btn { left: auto; right: 0; transform: translateY(-50%); }
   body.rail-collapsed .side-rail { flex-basis: 0 !important; width: 0 !important; border-left: none; overflow: hidden; }
 }
 body.rail-collapsed .rail-collapse-btn { opacity: 1; }

@@ -28,6 +28,7 @@ The Studio starts without a chat model loaded. From the web interface you can:
 - find compatible models already on the device
 - download models from the supported Hugging Face accounts when the device is online
 - load language or vision-language models without restarting the Studio: one at a time by default, or several side by side
+- talk with an on-screen persona that speaks each reply as it is written, or switch to the text chat
 - chat with text, uploaded images, a browser camera, or a camera attached to the board
 - transcribe speech with Whisper, speak replies with the installed voices, and search local documents with RAG
 
@@ -35,6 +36,9 @@ The interface and its fonts and JavaScript libraries run locally. Internet acces
 
 ## Preview
 All captures below come from a Modalix DevKit running the Studio, with `gemma-4-E2B-it-GPTQ-a16w4` loaded.
+
+<p align="center"><img src="docs/media/agent.png" alt="The agent view: a bust made of coloured shards speaking a reply, with the caption and waveform below it, the steps of the turn on the left and the transcript on the right" width="900"></p>
+<p align="center"><em>The agent view. The other captures show the chat view.</em></p>
 
 <table>
   <tr>
@@ -187,6 +191,12 @@ Other useful environment variables:
   [Text-to-speech](#text-to-speech-voices--languages). The models root is
   written to `config.local.yaml` under `app.tts.supertonic`, so `run.sh` finds a
   non-default location without re-exporting it.
+- `INSTALL_KOKORO`, `KOKORO_MODELS_ROOT`, `KOKORO_VENV`: install Kokoro, an
+  optional second MLA-accelerated engine with 54 voices (default off; an existing
+  install is kept up to date), where its model files are stored (default
+  `/media/nvme/kokoro-tts`) and where its runtime venv is built (default
+  `./.venv-kokoro`). It needs Neat Library v0.6.1; see
+  [Text-to-speech](#text-to-speech-voices--languages).
 - `TTS_OPTIONAL_VOICES`: optional voice ids to install, for example
   `mera,en_US-ljspeech-medium,zh_CN-chaowen-medium`.
 
@@ -248,6 +258,82 @@ Face with their download size and the NVMe free space remaining. When you're don
 either press `Ctrl+C` in the terminal or use the **⏻ Shutdown** button in the
 sidebar. Both methods stop the UI and model server cleanly, just like
 `./run.sh stop`).
+
+**↻ Restart Studio**, in the sidebar and at the bottom of the Settings menu, stops both
+and starts them again on the board, for example after an update. The page waits, reopens
+and loads the same models again. It clears the chat for everyone who is connected, and
+works when the Studio was started with `./run.sh`.
+
+### Agent view and chat view
+The web UI opens in the **agent view**: a persona made of the Neat mark's facets
+that listens, thinks and speaks its replies. **Agent | Chat** in the header
+switches to the text chat; the browser remembers the
+choice.
+
+- **The persona is the model.** With nothing loaded there are only loose shards adrift.
+  Loading a model closes Settings and pulls them together, chest first, in step with the
+  load's progress; the face completes and the eyes open when the model is ready.
+  Unloading the last model takes it apart again. If either fails, Settings reopens
+  with the reason.
+- **Go Live** keeps the conversation open: it listens, answers, and listens again
+  until you press **End Live**. Talk over an answer to interrupt it. It relies on the
+  browser's echo cancellation; with loud speakers, a headset works better.
+- **Your words appear while you speak.** The clip so far is transcribed on the board
+  about once a second; words still in doubt are faint. The question itself is
+  transcribed once more when you finish.
+- **To stop an answer**, press **Stop**, the red button in the message box, or **Esc**.
+- **It acts out the conversation**: it leans in to listen, glances away to think while faint sparks cross
+  the seams, gets curious with questions and brightens a little with exclamations. It can
+  also talk with its hands, which is off by default. A few English words then have
+  a gesture of their own ("first", "never", "hello"); see `gestures.js`.
+  **Settings → Appearance → Agent view: hand gestures** turns them on.
+- **Seven characters**: Neat and Nova, made of shards, in the white SiMa.ai polo;
+  Timothy and Tessa, realistic ones in the same polo; Whitmore and Winifred, butlers in
+  full livery; and SiMaSuperman, a caped hero with the mark on a chip across the chest.
+  Switch in **Settings → Appearance → Agent view: character**, or with the person
+  button at the top right of the stage. The browser remembers the choice. With
+  Supertonic, each speaks with a voice of its own in the agent view; the voice in
+  Settings is for the chat view. The butlers and the hero also have a manner of
+  speaking and gestures to match. All of them know the basics about SiMa.ai, Modalix
+  and Palette, and point to sima.ai for what they do not know, such as prices. Voices,
+  manners and these facts (`_ABOUT_SIMA`) are in `src/python/ui/characters.py`, looks in `static/persona/looks.js`, and
+  `scripts/persona/` builds the sculpts.
+- **A splash screen** opens the Studio, and the character forms as it ends. Any key or a
+  tap skips it; **Settings → Appearance → Splash screen** turns it off.
+- **Type, or press the microphone and talk.** In the agent view the question is
+  sent when you pause for about a second; pressing the microphone again sends it
+  at once. The browser needs `https` (the default) to allow the microphone.
+- **The lips follow the synthesized sound.** Each chunk of audio from the board is
+  analysed before it plays: loudness, the first two formants, hiss and short dips
+  become the jaw, lip width and rounding, teeth and closed lips. The same waveform
+  is drawn under the caption. Works with every server voice (Supertonic, piper-plus,
+  piper-tts). The **Browser** voice gives the page no audio samples, so with it the
+  lips only keep time.
+- **The list on the left is what the Studio did for this turn**: transcribed the
+  question, looked at the image, searched your documents, reasoned, wrote, spoke,
+  each with its measured time or rate.
+- **Live metrics** float beside the persona, and the stage at work lights up: transcription, first token, tokens per second
+  (counted live while the reply is written, then replaced by the server's own
+  measurement), first audio and real-time factor.
+- **The camera button in the message box** turns the camera on and off. While it is on,
+  its picture shows beside the persona and every question includes what it sees. In the
+  agent view it starts off. **Take Photo** asks about a single shot either way.
+- **The picture grows while it is described**: the persona steps aside and points it out,
+  so an audience sees what the answer is about. It shows the exact frame, photo or upload
+  that was sent. Click it to enlarge or shrink it.
+- **It answers in the language of the question**, spoken or typed, and speaks with a voice
+  for the language the answer is written in. Whisper detects spoken questions; typed ones
+  are recognized offline (`src/python/ui/language_id.py`). An unclear text, such as "OK",
+  stays in the language of the conversation. For very short spoken questions, picking the
+  language under **Settings → Transcription language** is more reliable.
+- The speech-bubble button hides the conversation, leaving only the persona and
+  the message box; a dot on it marks a reply you have not seen. The browser
+  remembers the choice.
+- The speaker button turns the voice off. Sending another message also interrupts.
+
+The view needs WebGL and lowers its resolution on slow GPUs. Without WebGL the
+Studio shows the chat view. With the system's *reduce motion* setting on, the
+persona stays almost still and only the face moves.
 
 ### Terminal chat (CLI)
 Prefer the terminal? `--cli` starts the model server (clearing stale processes
@@ -365,6 +451,7 @@ to reclaim space or start fresh:
 ./run.sh --clean        # lists what will be removed, then asks to confirm
 ./run.sh --clean -y     # skip the prompt (or CLEAN_YES=1)
 CLEAN_SUPERTONIC=1 ./run.sh --clean   # also remove the downloaded Supertonic model files
+CLEAN_KOKORO=1 ./run.sh --clean       # also remove the downloaded Kokoro model files
 ```
 
 It stops a running instance first and lists each target with the total size
@@ -407,9 +494,10 @@ HTTP and cannot be reached from an HTTPS page).
 ```text
 POST /v1/audio/speech            JSON
   input            required, up to 4096 characters
-  model            default | supertonic | piper-plus | piper-tts   (a named engine is used or refused, never swapped;
+  model            default | supertonic | kokoro | piper-plus | piper-tts   (a named engine is used or refused, never swapped;
                    OpenAI's tts-1 / tts-1-hd / gpt-4o-mini-tts mean default; any other name answers 400)
-  voice            Supertonic speaker F1-F5 / M1-M5, per request. The Piper engines speak with the voice
+  voice            Supertonic speaker F1-F5 / M1-M5, or a Kokoro voice of the requested language (af_heart,
+                   ff_siwis, …), per request. The Piper engines speak with the voice
                    loaded for the language (chosen in the Studio's voice settings): omit voice or name
                    that one; any other Piper voice answers 400 rather than a different voice
   speed            0.25-4.0 (default 1.0); clamped to the engine's range, effective value in X-Speed
@@ -518,7 +606,7 @@ GET  /models/residency                   what is loaded right now, the limit, an
 GET  /models/memory                      accelerator memory: pool size, held by the runtime, per-model estimates
 POST /compare/stream {"turn", "model"}   one model's streamed answer to a side-by-side turn (the web UI's Compare)
 POST /compare/choose {"turn", "answer"}  record which answer the conversation continues from
-GET/POST /tts/engine; GET /supertonic/voices, /piperplus/voices, /voices; POST /supertonic/select, /piperplus/select, /voices/select   voice settings
+GET/POST /tts/engine; GET /supertonic/voices, /kokoro/voices, /piperplus/voices, /voices; POST /supertonic/select, /kokoro/select, /piperplus/select, /voices/select   voice settings
 POST /shutdown                     stop everything (not reachable cross-origin)
 ```
 
@@ -790,12 +878,13 @@ selector in Settings.
 | Engine | Licence | Runtime | Languages |
 | --- | --- | --- | --- |
 | **Supertonic 3** | OpenRAIL model terms (see notices) | PyNeat on the **MLA** (vector field + vocoder), onnxruntime (CPU text front end) | 30+ incl. English, German, Spanish, French, Italian, Portuguese, Japanese, **Korean**, Vietnamese (not Chinese) |
+| **Kokoro** (optional) | Apache 2.0 model and runtime; GPL-3.0 phonemizer | PyNeat on the **MLA** (ALBERT + vocoder), onnxruntime and PyTorch (CPU stages) | English (American, British), Spanish, French, Hindi, Italian, Japanese, Portuguese (Brazilian), Chinese (Mandarin) |
 | **piper-plus** | MIT runtime; model-specific terms | onnxruntime (CPU) | Japanese, English, Chinese, Spanish, French, Portuguese |
 | **piper-tts** | GPL-3.0 runtime; model-specific terms | onnxruntime (CPU) | English, Chinese, Spanish, French, Portuguese, German, Italian, Norwegian, Vietnamese |
 | **Browser** (Web Speech API) | None | client-side (your browser / OS) | any language your device has a voice for |
 
 - The speech API (`POST /v1/audio/speech`) honours an explicit `model`:
-  `supertonic`, `piper-plus` or `piper-tts` is dispatched to exactly that
+  `supertonic`, `kokoro`, `piper-plus` or `piper-tts` is dispatched to exactly that
   engine and answers 503 when it cannot speak the requested `language`; any
   other value (`default`, `tts-1`, …) goes through the router below.
 - **Supertonic 3** is the MLA-accelerated engine (runtime vendored under
@@ -806,6 +895,25 @@ selector in Settings.
   voice**. `SUPERTONIC_VOICE` picks the startup speaker; `SUPERTONIC_STEPS`
   (5-12, default 8) trades quality for latency. Replies are split into segments
   that fit the compiled 192-character contract and streamed one WAV per segment.
+- **Kokoro** is an optional second MLA engine: Kokoro-82M v1.0 compiled for
+  Modalix, with 54 voices at 24 kHz. Install it with
+  `INSTALL_KOKORO=1 ./setup.sh`; it needs Neat Library v0.6.1
+  (`sima-cli neat install core@v0.6.1`), about 2 GB for its venv and 350 MB for
+  its models, and `g++` with `python3-dev` to build one Japanese text library.
+  It takes no accelerator memory until it is first used: choose it under
+  **Settings → Voice engine**, or name it as `model` in the speech API. That
+  first use waits for the models to load, and Kokoro then stays loaded until the
+  Studio stops. Each voice speaks one language, so **Settings → Kokoro voice**
+  lists the voices of the selected language and remembers a choice per language.
+  Languages Kokoro does not speak (German, Korean, …) stay with the engine that
+  was preferred before. Replies are spoken a sentence at a time; a sentence over
+  the compiled limits (480 phoneme tokens, 12 seconds) is split. The runtime is
+  vendored under `src/python/ui/kokoro_sima/` and runs in its own venv and
+  worker (`kokoro_worker.py`); the models come from
+  [florianvoss/kokoro-sima](https://huggingface.co/florianvoss/kokoro-sima) at a
+  pinned revision and are verified by SHA-256 on every `setup.sh` run.
+  `KOKORO_THREADS` (1-16, default up to 8) sets its CPU threads. The paths
+  persist under `app.tts.kokoro` in `config.local.yaml`.
 - **Japanese** defaults to Piper Plus CSS10. CSS10 is declared public domain;
   the multilingual base model is CC BY 4.0 and its attribution is preserved in
   [the TTS notices](THIRD_PARTY_TTS_MODELS.md).
@@ -819,8 +927,8 @@ selector in Settings.
   no server-side Korean model: use Browser TTS when the client has a Korean
   voice; otherwise replies remain text-only.
 - **Voice engine**: a **Settings → Voice engine** dropdown chooses which engine
-  is preferred for languages more than one can speak (supertonic, piper-plus or
-  piper-tts). Languages only one engine supports are unaffected.
+  is preferred for languages more than one can speak (supertonic, kokoro,
+  piper-plus or piper-tts). Languages only one engine supports are unaffected.
 - **Browser**: selecting the **Browser** engine speaks replies on the client with
   the Web Speech API instead of synthesizing on the board (no server compute). The
   server still cleans each sentence (Markdown/LaTeX stripped), so the browser
@@ -1145,13 +1253,14 @@ Then test the browser UI:
 - Model hosting + control API: `src/python/server/main.py`, `src/python/server/model_manager.py`, `src/python/server/control_api.py`, `src/python/server/hub.py`
 - UI: `src/python/ui/main.py`, `src/python/ui/flask_app.py`
 - Terminal chat (CLI): `src/python/cli/main.py`
-- TTS engines: `src/python/ui/piperplus_tts.py` (Piper Plus, main venv), `src/python/ui/pipertts.py` + `src/python/ui/pipertts_worker.py` (piper-tts, isolated venv)
+- TTS engines: `src/python/ui/kokoro_tts.py` + `src/python/ui/kokoro_worker.py` (Kokoro, isolated venv), `src/python/ui/piperplus_tts.py` (Piper Plus, main venv), `src/python/ui/pipertts.py` + `src/python/ui/pipertts_worker.py` (piper-tts, isolated venv)
 - Voice/model install and policy: `src/python/voice_install.sh`, `src/python/ui/voice_catalog.py`, `src/python/ui/voice_catalog.json`, `THIRD_PARTY_TTS_MODELS.md`
 - Shared config: `src/python/shared/config.py`, `src/common/config.yaml`
 - Python dependencies: `src/python/requirements.txt` (main venv, Piper Plus), `src/python/requirements-pipertts.txt` (isolated piper-tts venv), `src/python/requirements-rag.txt`
 - RAG helper: `src/python/rag/create_db.py`, `src/python/rag/vectordb.py`, `src/python/rag/vectordb_worker.py`
 - RAG sample document: `src/common/rag/neat.md`
 - UI assets: `src/python/ui/templates/`, `src/python/ui/static/` (including `static/vendor/` and `static/fonts/`), `src/python/ui/assets/`
+- Agent view: `src/python/ui/static/persona/` (`lipsync.js` waveform to mouth shapes, `persona.js` the three.js figure, `arms.js` and `gestures.js` its hands, `space.js` the stars, `livewords.js` the live transcript, `stage.js` page wiring); `scripts/persona/build_bust.mjs` regenerates the figure. three.js 0.188.0 (MIT) is vendored in `static/vendor/three/`, bundled from the npm package with `esbuild three/build/three.module.js --bundle --format=esm --minify`
 - TLS certificates: generated at runtime under `.local-certs/` at the app root
 - SiMaSentry Solutions harnesses (vendored from `apps-llima-harnesses`): `src/python/ui/harnesses/`
 - Manual API scripts: `src/python/ui/apitest/`

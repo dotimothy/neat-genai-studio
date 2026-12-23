@@ -1,0 +1,12 @@
+Kokoro SiMa runtime
+
+Model weights and voice banks: Kokoro v1.0 / hexgrad/Kokoro-82M,
+https://huggingface.co/hexgrad/Kokoro-82M (Apache License 2.0).
+
+Kokoro model architecture and source processing derive from Kokoro,
+https://github.com/hexgrad/kokoro (Apache License 2.0), including its
+StyleTTS2 and iSTFTNet components. The model's upstream authors and
+training attribution remain available in the linked upstream model card.
+
+This repository contains compiled model artifacts and application code.
+SiMa Neat and its device runtime are separate installation prerequisites.

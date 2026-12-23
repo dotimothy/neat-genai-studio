@@ -531,12 +531,12 @@
     const w = wanted || listing.default_engine || 'default';
     select.value = [...select.options].some((o) => o.value === w) ? w : 'default';
   }
-  // Supertonic voices are per request. The Piper engines speak with the voice
+  // Supertonic and Kokoro voices are per request. The Piper engines speak with the voice
   // loaded for the language (chosen in the Studio's voice settings) and the
   // speech route refuses any other, so those are listed but not selectable.
   function fillVoiceSelect(select, engineKey, wanted) {
     const entry = engineEntry(engineKey);
-    const perRequest = engineKey === 'supertonic';
+    const perRequest = engineKey === 'supertonic' || engineKey === 'kokoro';
     select.innerHTML = '';
     select.appendChild(option('default', entry ? (perRequest ? 'engine default' : 'voice loaded for the language') : 'router choice'));
     (entry && entry.voices || []).forEach((v) => {
@@ -550,6 +550,18 @@
       select.appendChild(o);
     });
     if (wanted && [...select.options].some((o) => o.value === wanted && !o.disabled)) select.value = wanted;
+  }
+  /** The language a selectable voice is tied to (Kokoro), or null when it speaks any. */
+  function voiceLanguage(engineKey, voice) {
+    const entry = engineKey === 'kokoro' ? engineEntry(engineKey) : null;
+    const v = (entry && entry.voices || []).find((x) => x.id === voice);
+    return (v && v.language) || null;
+  }
+  /** The voice to send for `language`: none when it is the default or speaks another language. */
+  function requestVoice(engineKey, voice, language) {
+    if (!voice || voice === 'default') return null;
+    const only = voiceLanguage(engineKey, voice);
+    return only && only !== language ? null : voice;
   }
   function engineLanguages(engineKey) {
     const entry = engineEntry(engineKey);
@@ -597,7 +609,8 @@
   function speechBody() {
     const body = { input: sp.input.value, model: sp.engine.value, language: sp.language.value,
                    speed: Number(sp.speed.value), response_format: 'wav' };
-    if (sp.voice.value && sp.voice.value !== 'default') body.voice = sp.voice.value;
+    const voice = requestVoice(sp.engine.value, sp.voice.value, sp.language.value);
+    if (voice) body.voice = voice;
     return body;
   }
   function updateSpeechPreview() {
@@ -680,7 +693,16 @@
   }
 
   sp.engine.addEventListener('change', () => { fillVoiceSelect(sp.voice, sp.engine.value); fillSpeechLanguages(); updateSpeechPreview(); });
-  [sp.voice, sp.language].forEach((e) => e.addEventListener('change', updateSpeechPreview));
+  // A Kokoro voice speaks one language: keep the two pickers in agreement.
+  sp.voice.addEventListener('change', () => {
+    const only = voiceLanguage(sp.engine.value, sp.voice.value);
+    if (only) sp.language.value = only;
+    updateSpeechPreview();
+  });
+  sp.language.addEventListener('change', () => {
+    if (!requestVoice(sp.engine.value, sp.voice.value, sp.language.value)) sp.voice.value = 'default';
+    updateSpeechPreview();
+  });
   sp.input.addEventListener('input', updateSpeechPreview);
   sp.speed.addEventListener('input', () => { sp.speedOut.value = `${Number(sp.speed.value).toFixed(2)}×`; updateSpeechPreview(); });
   sp.run.addEventListener('click', synthesize);
@@ -1171,7 +1193,8 @@
       let language = ec.ttsLanguage.value;
       if (language === 'auto') language = (d.tts_language && langs.includes(d.tts_language)) ? d.tts_language : (langs.includes(d.language) ? d.language : (langs.includes('en') ? 'en' : langs[0]));
       const body = { input: asr.text, model: ec.engine.value, language, speed: Number(ec.speed.value), response_format: 'wav' };
-      if (ec.voice.value !== 'default') body.voice = ec.voice.value;
+      const voice = requestVoice(ec.engine.value, ec.voice.value, language);
+      if (voice) body.voice = voice;
       const tts = await speakText(body, echoController.signal);
       const h = (n) => tts.headers.get(n) || '–';
       const audioSecs = Number(tts.headers.get('X-Audio-Duration'));
@@ -1523,7 +1546,8 @@
       if (speak && speakable(target, engine)) {
         setXlState('busy', 'Synthesizing…');
         const body = { input: translation, model: engine, language: target, speed, response_format: 'wav' };
-        if (voice && voice !== 'default') body.voice = voice;
+        const spokenVoice = requestVoice(engine, voice, body.language);
+        if (spokenVoice) body.voice = spokenVoice;
         const tts = await speakText(body, signal);
         timing.tts = tts.secs; xlStats.tts.push(tts.secs);
         const h = (n) => tts.headers.get(n) || '–';

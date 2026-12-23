@@ -1,0 +1,40 @@
+/* The splash screen: the Neat star comes together, then opens onto the Studio. */
+.splash { display: none; }
+body.splash-on .splash {
+  position: fixed; inset: 0; z-index: 10000; overflow: hidden; cursor: pointer;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+  padding: 24px; text-align: center; background: var(--bg, #0b0f14); color: var(--text, #e8eef2);
+  animation: splash-gone .6s 9s forwards;                /* if the page's scripts never run */
+}
+.splash-glow {
+  position: absolute; left: 50%; top: 42%; width: min(120vw, 900px); aspect-ratio: 1; transform: translate(-50%, -50%);
+  background:
+    radial-gradient(closest-side at 38% 50%, color-mix(in srgb, #5998dd 26%, transparent), transparent),
+    radial-gradient(closest-side at 62% 50%, color-mix(in srgb, #2a9c4f 24%, transparent), transparent);
+  animation: splash-fade 1.6s ease both;
+}
+.splash-star { position: relative; width: clamp(170px, 34vmin, 300px); overflow: visible; }
+.splash-star polygon { transform-origin: 0 0; animation: splash-shard 1.15s cubic-bezier(.16, .84, .24, 1) var(--d) both; }
+.splash-sparks { animation: splash-orbit 9s linear infinite; }
+.splash-sparks path { animation: splash-fade 1.2s .5s ease both; }
+.splash-title { position: relative; margin-top: 6px; font-size: clamp(27px, 5.2vmin, 46px); font-weight: 700; letter-spacing: -.01em; animation: splash-rise .8s .95s cubic-bezier(.2, .8, .2, 1) both; }
+.splash-line { position: relative; width: min(260px, 60vw); height: 3px; border-radius: 3px; background: linear-gradient(90deg, #16c8a6, #4bb54a, #a9c81c, #3a86ec, #f2801d); animation: splash-draw .9s 1.15s cubic-bezier(.3, .8, .2, 1) both; }
+.splash-sub { position: relative; font-size: clamp(14px, 2.1vmin, 18px); color: var(--text-2, #a9b6bf); animation: splash-rise .8s 1.2s cubic-bezier(.2, .8, .2, 1) both; }
+.splash-foot { position: absolute; bottom: max(26px, env(safe-area-inset-bottom)); font-size: 12.5px; color: var(--text-3, #7d8a94); animation: splash-fade .8s 1.4s ease both; }
+
+/* Leaving: the star flies open towards the viewer. */
+body.splash-on .splash.is-leaving { pointer-events: none; animation: splash-gone .75s .1s ease forwards; }
+.is-leaving .splash-star { animation: splash-open .85s cubic-bezier(.6, 0, .9, .5) forwards; }
+.is-leaving :is(.splash-title, .splash-line, .splash-sub, .splash-foot) { opacity: 0; transition: opacity .25s ease; animation: none; }
+
+@keyframes splash-shard { from { opacity: 0; transform: translate(var(--x), var(--y)) rotate(var(--r)) scale(.4); } 60% { opacity: 1; } to { opacity: 1; transform: none; } }
+@keyframes splash-orbit { to { transform: rotate(1turn); } }
+@keyframes splash-fade { from { opacity: 0; } }
+@keyframes splash-rise { from { opacity: 0; transform: translateY(14px); } }
+@keyframes splash-draw { from { transform: scaleX(0); } }
+@keyframes splash-open { to { transform: scale(9) rotate(24deg); opacity: 0; } }
+@keyframes splash-gone { to { opacity: 0; visibility: hidden; } }
+@media (prefers-reduced-motion: reduce) {
+  .splash-star polygon, .splash-title, .splash-line, .splash-sub { animation: splash-fade .5s ease both; }
+  .splash-sparks, .is-leaving .splash-star { animation: none; }
+}

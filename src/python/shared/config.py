@@ -81,6 +81,15 @@ class SupertonicConfig:
 
 
 @dataclass(frozen=True)
+class KokoroConfig:
+    """Where the optional Kokoro (MLA TTS) model files and runtime venv live.
+    KOKORO_MODELS_ROOT / KOKORO_VENV (or KOKORO_PYTHON) in the environment
+    override; empty values mean kokoro_tts's defaults."""
+    models_root: str = ""
+    venv: str = ""
+
+
+@dataclass(frozen=True)
 class ControlConfig:
     host: str
     client_host: str
@@ -125,6 +134,7 @@ class AppConfig:
                               orgs=("dotimothy", "simaai", "florianvoss"))
     ui: UIConfig = UIConfig(font_family="Inter", font_size=15)
     supertonic: SupertonicConfig = SupertonicConfig()
+    kokoro: KokoroConfig = KokoroConfig()
 
 
 def load_config(path: Path = DEFAULT_CONFIG, apps_root: Path = PATH_ROOT) -> AppConfig:
@@ -212,7 +222,9 @@ def load_ui_config(path: Path = DEFAULT_UI_CONFIG, apps_root: Path = PATH_ROOT) 
     control = raw.get("control", {})
     hub = server.get("hub", {})
     ui = raw.get("ui", {})
-    supertonic = (raw.get("tts", {}) or {}).get("supertonic", {}) or {}
+    tts = raw.get("tts", {}) or {}
+    supertonic = tts.get("supertonic", {}) or {}
+    kokoro = tts.get("kokoro", {}) or {}
     chat_models = _load_chat_model_names(server_models, apps_root)
 
     return AppConfig(
@@ -242,6 +254,8 @@ def load_ui_config(path: Path = DEFAULT_UI_CONFIG, apps_root: Path = PATH_ROOT) 
         hub=_load_hub_config(hub),
         ui=_load_ui_section(ui),
         supertonic=_load_supertonic_config(supertonic),
+        kokoro=KokoroConfig(models_root=str(kokoro.get("models_root") or ""),
+                            venv=str(kokoro.get("venv") or "")),
     )
 
 
