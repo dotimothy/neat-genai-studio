@@ -56,10 +56,10 @@ export class Space {
     }));
     this.mesh.frustumCulled = false; this.mesh.renderOrder = -1;
   }
-  /** Drifts at rest, holds its breath to listen, races in thought, beats with the voice. */
+  /** Drifts at rest, holds its breath to listen, flows a little faster in thought, beats with the voice. */
   update(dt, time, state, level) {
     const u = this.uniforms, slow = this.calm ? .12 : 1;
-    const want = { idle: .55, listening: .18, thinking: 5.5, loading: 3, speaking: 1.0, offline: .12 }[state] ?? .5;
+    const want = { idle: .55, listening: .18, thinking: .9, loading: 3, speaking: 1.0, offline: .12 }[state] ?? .5;
     this.speed += (want - this.speed) * (1 - Math.exp(-(want > this.speed ? 2.2 : 1.6) * dt));
     u.uTravel.value = (u.uTravel.value + (this.speed + level * 1.6) * slow * dt) % (DEPTH * 1000);
     u.uWarp.value = this.calm ? 0 : Math.max(0, this.speed - 1.4) / 4;

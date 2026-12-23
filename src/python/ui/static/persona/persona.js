@@ -18,23 +18,20 @@ const MARK = {
   right: ['#a4cc2d', '#12202b'], down: ['#d1cee6', '#d26728'],
 };
 // On skin the deep halves are lifted: a face needs its shadow side to read.
-const SKIN = { up: ['#d6f3e9', '#a5e3cd'], left: ['#8fc3ee', '#74aee6'], right: ['#c3e29a', '#8ed8b8'], down: ['#d9d5ee', '#efc0a4'] };
+const SKIN = { up: ['#f1f4f6', '#d6e2ee'], left: ['#9cc4f0', '#7fb0e6'], right: ['#dcdfe6', '#c9cfe6'], down: ['#dcd4f0', '#f2c8ae'] };
 const REGION = { SKIN: 0, HAIR: 1, LIPS: 2, NECK: 3, BODY: 4, BROW: 5, LID: 6, COLLAR: 7 }, CAPE = 13;
 const STILL = new Set([REGION.BODY, REGION.COLLAR, 11, CAPE]);       // what does not turn with the head
 const EYE = { wide: .16, tall: .56 };      // how much larger the eyes are than sculpted
 const WAVE = 48;                       // voice history that ripples over the body
 const SPARKS = 5;                      // thoughts crossing the skull at once
-const HALO = 30;                       // shards that circle the head in thought
 
-// What thinking looks like, one thought after another: where the eyes go, how
-// the head follows, and what the brows and lips do with it.
+// What thinking looks like: the eyes drift off for a while, and the head and
+// brows barely follow. One thought gives way slowly to the next.
 const MUSE = [
-  { gx: .75, gy: .62, yaw: .26, pitch: -.15, roll: .11, brow: .55, quirk: .8, furrow: 0, purse: .30, press: 0, part: 0, skew: .8, lids: .05 },     // recalling
-  { gx: -.8, gy: .42, yaw: -.30, pitch: -.05, roll: -.12, brow: .1, quirk: -1, furrow: .45, purse: .62, press: 0, part: 0, skew: -1, lids: .20 },  // doubting
-  { gx: .3, gy: -.45, yaw: .10, pitch: .17, roll: .06, brow: -.35, quirk: 0, furrow: 1, purse: .1, press: .8, part: 0, skew: 0, lids: .26 },       // concentrating
-  { gx: -.1, gy: .72, yaw: -.05, pitch: -.20, roll: -.04, brow: 1, quirk: 0, furrow: 0, purse: .12, press: 0, part: .16, skew: 0, lids: 0, hand: 'point' },       // an idea
+  { gx: .34, gy: .30, yaw: .06, pitch: -.035, roll: .020, brow: .32, quirk: .12, furrow: 0, purse: 0, press: 0, part: 0, skew: 0, lids: .12 },
+  { gx: -.30, gy: .22, yaw: -.06, pitch: -.015, roll: -.020, brow: .24, quirk: 0, furrow: .12, purse: .06, press: 0, part: 0, skew: 0, lids: .16 },
+  { gx: .12, gy: -.20, yaw: .02, pitch: .040, roll: .010, brow: .14, quirk: 0, furrow: .18, purse: 0, press: .12, part: 0, skew: 0, lids: .20 },
 ];
-const HALO_DEEP = { up: '#2a9c4f', left: '#3f7fc8', right: '#86aa1c', down: '#d26728' };   // on a light page
 const MUSING = ['quirk', 'furrow', 'purse', 'press', 'part', 'skew'];
 
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
@@ -109,13 +106,23 @@ const FRAG = /* glsl */`
     float k = max(dot(n, key), 0.), f = max(dot(n, fill), 0.);
     float rim = pow(1. - max(dot(n, v), 0.), 2.6);
     float spec = pow(max(dot(n, normalize(key + v)), 0.), 38.);
-    // A white shirt with its placket, buttons and the logo on the chest.
-    float shirt = uShirt * step(3.5, vKind) * (1. - step(4.5, vKind) * step(vKind, 6.5)), onShirt = shirt * step(vKind, 4.5) * step(0., vRest.z);
+    // A white T-shirt: the ribbed neckband with its seam (the curve is topEdge in
+    // scripts/persona/build_bust.mjs), and the logo on the chest.
+    float shirt = uShirt * step(3.5, vKind) * (1. - step(4.5, vKind) * step(vKind, 6.5)), onShirt = shirt * step(vKind, 4.5) * step(-.30, vRest.z);
     vec3 paint = vColor;
+    if (shirt > .5) {
+      float a = atan(vRest.x, vRest.z + .205), under = -1.10 - .34 * pow((cos(a) + 1.) / 2., 2.) - vRest.y;
+      if (vKind > 6.5) {
+        float rib = a * 120., seen = 1. - smoothstep(.8, 2.6, fwidth(rib));
+        paint *= 1. - .13 * seen * (.5 + .5 * cos(rib)) * smoothstep(.0, .02, under);
+        paint *= 1. - .16 * smoothstep(.080, .100, under);
+      } else {
+        float below = under - .105;
+        paint *= 1. - .30 * smoothstep(.055, .0, below);
+        paint *= 1. - .16 * smoothstep(.007, .003, abs(below - .062)) * step(.35, fract(a * 26.));
+      }
+    }
     if (onShirt > .5) {
-      float ax = abs(vRest.x);
-      paint *= 1. - .30 * smoothstep(.012, .004, abs(ax - .10)) * step(vRest.y, -1.45);
-      for (int i = 0; i < 2; i++) paint *= 1. - .50 * smoothstep(.030, .024, length(vRest.xy - vec2(0., -1.80 - .30 * float(i))));
       vec2 q = (vRest.xy - vec2(.20, -2.02)) / vec2(.64, .150);
       if (q.x > 0. && q.x < 1. && q.y > 0. && q.y < 1.) { vec4 l = texture2D(uLogo, q); paint = mix(paint, l.rgb, l.a); }
     }
@@ -131,6 +138,8 @@ const FRAG = /* glsl */`
     float seam = 1. - min(min(e.x, e.y), e.z);
     float heard = wave(vDist) * exp(-vDist * .42);
     float quiet = vKind < .5 || vKind > 1.5 && vKind < 2.5 || vKind > 4.5 || shirt > .5 ? .16 : .55;
+    if (shirt > .5 && vKind > 6.5) quiet = .03;                              // the band is cloth, not shards
+    if (vKind > 2.5 && vKind < 3.5) quiet = .26;
     c = mix(c, uSeam, seam * quiet * mix(1., .55, uLight));
     c += uVoice * heard * (seam * mix(.22, .72, smoothstep(.5, 1.6, vDist)) + .05 + .16 * step(.86, vRand));
     // Thinking: each thought is a spark that runs outward along the seams.
@@ -140,7 +149,7 @@ const FRAG = /* glsl */`
       thought += step(0., age) * exp(-d * d * 60.) * exp(-age * 2.4);
     }
     thought *= smoothstep(-.75, .15, vAt.y);
-    c += uVoice * thought * (seam * 1.1 + .16 + .5 * step(.8, vRand));
+    c += uVoice * thought * (seam * .45 + .06 + .14 * step(.8, vRand));
     // Listening: a slow glint climbs the figure.
     float band = exp(-pow((fract(uTime * .32) * 5. - 3.6 - vView.y - 1.) * 2.2, 2.));
     c += uListen * band * uVoice * (.10 + .5 * seam);
@@ -176,7 +185,7 @@ export class Persona {
     this.place = '';
     this.mood = '';
     this.form = 0;                     // how much of the figure there should be, 0 to 1
-    this.hands = true;                 // a setting: may it use its hands
+    this.hands = false;                // a setting: may it use its hands
     this.whole = false;                // it is all there, eyes open
     this.muse = MUSE[0]; this.museUntil = 0; this.insight = 0;
     this.wave = new Float32Array(WAVE);
@@ -213,8 +222,8 @@ export class Persona {
   /** Put on another character. Best done while there is no figure to see. */
   become(bust) {
     const old = this.uniforms, gone = (o) => { o.geometry?.dispose(); o.material?.dispose?.(); };
-    this.root.traverse(gone); gone(this.halo);
-    this.scene.remove(this.root, this.halo);
+    this.root.traverse(gone);
+    this.scene.remove(this.root);
     this._build(bust);
     const u = this.uniforms;
     for (const k of ['uTime', 'uAssemble', 'uSwirl', 'uLight', 'uDim']) u[k].value = old[k].value;
@@ -335,9 +344,9 @@ export class Persona {
   _shade(c, tint, ink, region, M, N, r) {
     const skin = region === REGION.SKIN || region === REGION.NECK || region === REGION.LID;
     const tone = {                       // own tone, how much of it faces us, floor of colour
-      [REGION.SKIN]: ['#8ed3cd', .80, .80], [REGION.HAIR]: ['#0f2a33', .90, .72], [REGION.LIPS]: ['#dc9c92', 1, .0],
-      [REGION.NECK]: ['#5fa9ab', .8, .8], [REGION.BODY]: ['#14404a', 1.15, .72], [REGION.BROW]: ['#2b6670', 1, .1],
-      [REGION.LID]: ['#7cc4c0', .9, .6], [REGION.COLLAR]: ['#f3f7f7', 1, .7],
+      [REGION.SKIN]: ['#d3dae6', .80, .80], [REGION.HAIR]: ['#0f2a33', .90, .72], [REGION.LIPS]: ['#c2a2a6', 1, .0],
+      [REGION.NECK]: ['#b4c3d6', .8, .8], [REGION.BODY]: ['#14404a', 1.15, .72], [REGION.BROW]: ['#2b6670', 1, .1],
+      [REGION.LID]: ['#bccadb', .9, .6], [REGION.COLLAR]: ['#f3f7f7', 1, .7],
     }[region];
     const j = () => (r[2] - .5) * .22;
     const pull = [
@@ -508,51 +517,20 @@ export class Persona {
 
   // ---- thoughts: loose shards that circle the head, and sparks inside it ------
   _thoughts() {
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute([0, 1, 0, -.42, -.55, 0, .42, -.3, 0], 3));
-    this.halo = new THREE.InstancedMesh(g, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }), HALO);
-    this.halo.frustumCulled = false; this.halo.visible = false;
-    this.haloAt = 0; this.haloToMouth = false;
     this.skull = [];
     for (let i = 0; i < this.tags.length; i++) if (!this.body[i] && this.rest[i * 3 + 1] > .22) this.skull.push(i);
-    const r = noise(911), names = Object.keys(MARK);
-    this.shards = Array.from({ length: HALO }, (_, i) => ({
-      angle: i / HALO * Math.PI * 2 + r() * .25, radius: 1.02 + r() * .22, lift: (r() - .5) * .20, size: .042 + r() * .058,
-      speed: .55 + r() * .35, wait: r() * .4, spin: 1 + r() * 2.5, tilt: r() * 6.3,
-      home: this.skull[Math.floor(r() * this.skull.length)], tone: names[i % 4],
-    }));
-    this.scene.add(this.halo);
-    this.dummy = new THREE.Object3D(); this.ink = new THREE.Color();
   }
-  /** One thought: a spark somewhere in the skull. Called for real reasoning too. */
+  /** One thought: a faint spark somewhere in the skull. Every reasoning token asks for one; few are shown. */
   spark() {
+    if (this.time < (this.nextSpark ?? 0)) return;
+    this.nextSpark = this.time + 1.1 + this.rand() * .9;
     const s = this.uniforms.uSpark.value.reduce((a, b) => (b.w < 0 || (a.w >= 0 && b.w > a.w) ? b : a));
-    if (s.w >= 0 && s.w < .25) return;             // all of them have only just begun
     const o = this.skull[Math.floor(this.rand() * this.skull.length)] * 3;
     s.set(this.now[o], this.now[o + 1], this.now[o + 2], 0);
   }
   _think(dt, thinking) {
-    if (thinking && this.time > (this.nextSpark ?? 0)) { this.spark(); this.nextSpark = this.time + (this.calm ? 1.4 : .28 + this.rand() * .4); }
+    if (thinking) this.spark();
     for (const s of this.uniforms.uSpark.value) if (s.w >= 0) { s.w += dt; if (s.w > 1.8) s.w = -1; }
-    const to = thinking && !this.calm ? 1 : 0;
-    this.haloAt = clamp(this.haloAt + (to ? dt / .9 : -dt / .65), 0, 1);
-    this.halo.visible = this.haloAt > 0;
-    if (!this.halo.visible) return;
-    const d = this.dummy, now = this.now, lip = this.mouthLoop[0] * 3, lip2 = this.mouthLoop[this.mouthUp.length - 1] * 3;
-    this.shards.forEach((s, i) => {
-      const q = smooth(0, 1, (this.haloAt * 1.4 - s.wait)), a = s.angle + this.time * s.speed;
-      // The ring tips back, so it passes above the brow and behind the head.
-      const x = Math.sin(a) * s.radius, z = Math.cos(a) * s.radius * .95, y = .74 + s.lift - Math.cos(a) * .10 + Math.sin(this.time * 1.3 + s.tilt) * .03;
-      const from = (k) => (this.haloToMouth ? (now[lip + k] + now[lip2 + k]) / 2 : now[s.home * 3 + k]);
-      d.position.set(from(0) + (x - from(0)) * q, from(1) + (y - from(1)) * q, from(2) + (z - from(2)) * q + (1 - q) * q * .9);
-      d.rotation.set(this.time * s.spin * .6 + s.tilt, this.time * s.spin, s.tilt);
-      d.scale.setScalar(s.size * smooth(0, .35, q) * 1.5 + 1e-5);
-      d.updateMatrix();
-      this.halo.setMatrixAt(i, d.matrix);
-      const glint = Math.abs(d.matrix.elements[10]) / (d.scale.z || 1);      // turned to the viewer: bright
-      this.halo.setColorAt(i, this.ink.set(this.uniforms.uLight.value ? HALO_DEEP[s.tone] : MARK[s.tone][0]).multiplyScalar(.45 + .6 * glint));
-    });
-    this.halo.instanceMatrix.needsUpdate = true; this.halo.instanceColor.needsUpdate = true;
   }
 
   // ---- arms: one shard geometry per limb, sharing the skin's shader ----------
@@ -616,11 +594,10 @@ export class Persona {
     if (this.act) this.lastAct = this.act.name;
     let g = this.act ? GESTURES[this.act.name] : {};
     if (s === 'listening') g = {};                   // it listens with its face; the hands rest
-    else if (s === 'thinking') g = this.ponder ? { right: 'chin' } : this.muse.hand ? { right: this.muse.hand } : {};
-    else if (s === 'offline' || s === 'loading' || (this.calm && !g.left && !g.right)) g = {};
+    else if (s === 'thinking' || s === 'offline' || s === 'loading' || (this.calm && !g.left && !g.right)) g = {};
     if (!this.hands) g = { ...g, left: '', right: '' };          // the face still plays its part
     // While it talks, a hand that is not needed waits below; otherwise it comes apart.
-    const wait = speaking && !this.calm && this.hands, beat = wait ? Math.min(1, this.pose.nod * 5 + p.excited * Math.abs(Math.sin(t * 8)) * .7) : 0;
+    const wait = speaking && !this.calm && this.hands, beat = wait ? Math.min(1, this.pose.nod * 5) : 0;
     // A wave starts once the hand is up, is never quite even, and dies away.
     const age = this.act ? t - this.act.since : 0, fade = this.act ? smooth(.25, .7, age) * smooth(0, .6, this.act.until - t) : 0;
     const swing = (i) => (this.calm || !g.sway ? 0 : g.sway[0] * fade * (1 + .25 * Math.sin(t * 1.3 + i)) * Math.sin(age * g.sway[1] + .5 * Math.sin(age * 2.1) + i * .7));
@@ -641,9 +618,9 @@ export class Persona {
     // Quiet voices make it try harder; a clear one makes it nod along.
     p.strain = ease(p.strain, listening ? 1 - loud : 0, listening ? 2.2 : 6, dt);
     p.lean = ease(p.lean, listening ? .80 + .06 * p.strain : 0, 3, dt);
-    // Curiosity leans in as well, and excitement cannot keep still.
-    const near = p.lean + p.curious * .45 + p.excited * .25;
-    this.root.position.set(p.lean * .16 * calm, (Math.abs(Math.sin(this.time * 6.5)) * .07 * p.excited - near * .16) * calm, near * 1.5 * calm);
+    // Curiosity leans in as well, and excitement a little.
+    const near = p.lean + p.curious * .45 + p.excited * .10;
+    this.root.position.set(p.lean * .16 * calm, -near * .16 * calm, near * 1.5 * calm);
     // The shoulders go with the hands.
     const [a, b] = this.arms, up = (arm) => (arm.root.visible && arm.name !== 'low' && arm.name !== 'side' ? arm.shown : 0);
     p.turn = ease(p.turn ?? 0, up(b) - up(a), 3, dt); p.rise = ease(p.rise ?? 0, (up(a) + up(b)) / 2, 4, dt);
@@ -662,10 +639,9 @@ export class Persona {
   // ---- public controls --------------------------------------------------------
   setState(state) {
     if (state === this.state) return;
-    // A hand on the chin now and then, never twice in a row.
-    if (state === 'thinking') { this.ponder = !this.ponder && this.rand() < .3; this.muse = MUSE[0]; this.museUntil = this.time + 1.3; this.haloToMouth = false; }
-    // The thought is found: it gathers at the mouth and is spoken.
-    if (this.state === 'thinking' && state === 'speaking') { this.insight = 1; this.haloToMouth = true; }
+    if (state === 'thinking') { this.muse = MUSE[0]; this.museUntil = this.time + 2.5; }
+    // The thought is found.
+    if (this.state === 'thinking' && state === 'speaking') this.insight = 1;
     this.state = state;
   }
   setTheme(theme) {
@@ -742,15 +718,15 @@ export class Persona {
     // In thought: hold one for a moment, then move to another.
     if (musing && t > this.museUntil) {
       this.muse = MUSE.filter((x) => x !== this.muse)[Math.floor(this.rand() * (MUSE.length - 1))];
-      this.museUntil = t + 1.1 + this.rand() * 1.3;
+      this.museUntil = t + 3 + this.rand() * 2.5;
     }
     const mu = this.muse;
     const hark = { quirk: -.4 * p.strain, furrow: .12 * p.strain };
-    for (const k of MUSING) p[k] = ease(p[k], musing ? mu[k] : listening ? hark[k] || 0 : k === 'quirk' ? p.curious * .9 : 0, musing || listening ? 7 : 14, dt);
+    for (const k of MUSING) p[k] = ease(p[k], musing ? mu[k] : listening ? hark[k] || 0 : k === 'quirk' ? p.curious * .9 : 0, musing ? 2.5 : listening ? 7 : 14, dt);
     if (!speaking) { m.round = Math.max(m.round, p.purse); m.press = Math.max(m.press, p.press); m.open = Math.max(m.open, p.part); }
     this.insight = ease(this.insight, 0, 3.2, dt);
     const heard = this._hark(dt, listening), g = this._gesture(dt);
-    this.space.update(dt, t, s, m.level + p.excited * .8 + u.uFlash.value * 1.6);
+    this.space.update(dt, t, s, m.level + p.excited * .10 + u.uFlash.value * 1.6);
     if (listening) { m.open = Math.max(m.open, .02 + heard * .03); }
     this._think(dt, musing);
     // Blink, more often while speaking.
@@ -761,7 +737,7 @@ export class Persona {
       blink = q < 1 ? Math.sin(Math.PI * Math.min(1, q)) ** .6 : 0;
       if (q >= 1) { this.blinkAt = -1; this.nextBlink = t + 1.6 + this.rand() * (speaking ? 2.4 : 4.2); }
     }
-    p.lids = ease(p.lids ?? 0, asleep ? .95 : p.excited > .3 ? 0 : listening ? .02 + .24 * p.strain : musing ? mu.lids : .14, musing ? 8 : 4, dt);
+    p.lids = ease(p.lids ?? 0, asleep ? .95 : p.excited > .3 ? .08 : listening ? .02 + .24 * p.strain : musing ? mu.lids : .14, 4, dt);
     p.blink = Math.max(blink, p.lids);
 
     // Gaze: mostly the viewer, a glance now and then, up and away in thought.
@@ -771,28 +747,28 @@ export class Persona {
     }
     const calm = this.calm ? .25 : 1;
     let gx = this.pointer.x * .35 + this.glance.x * .4, gy = Math.max(-.22, this.pointer.y * .25) + this.glance.y * .3;
-    if (thinking) { gx = .42 + .12 * Math.sin(t * .8); gy = .5; }
-    // Eyes in thought never rest: small jumps around the place they went to.
-    if (musing) { const jump = Math.floor(t * 2.6); gx = mu.gx + .16 * Math.sin(jump * 7.3); gy = mu.gy + .10 * Math.sin(jump * 4.1);
-      if (p.aside > .3) { gx = 1.0 + .22 * Math.sin(jump * 7.3); gy = .05 + .30 * Math.sin(jump * 4.1); } }     // studying the picture
+    if (thinking) { gx = .24 + .06 * Math.sin(t * .6); gy = .22; }
+    // Eyes in thought move a little around the place they went to.
+    if (musing) { const jump = Math.floor(t * .9); gx = mu.gx + .05 * Math.sin(jump * 7.3); gy = mu.gy + .04 * Math.sin(jump * 4.1);
+      if (p.aside > .3) { gx = .9 + .14 * Math.sin(jump * 7.3); gy = .05 + .18 * Math.sin(jump * 4.1); } }     // studying the picture
     if (speaking && g.look) gx += g.look * calm;
     if (listening) { gx = -.08 * calm; gy = .05; }     // the eyes stay on the speaker
     if (asleep) { gx = 0; gy = -.5; }
-    p.gx = ease(p.gx, gx, 14, dt); p.gy = ease(p.gy, gy, 14, dt);
+    const quick = musing ? 6 : 14; p.gx = ease(p.gx, gx, quick, dt); p.gy = ease(p.gy, gy, quick, dt);
 
     // Head: slow sway, a nod on stressed syllables, a tilt while listening.
     p.nodSrc = ease(p.nodSrc ?? 0, m.level, 3, dt);
     const stress = Math.max(0, m.level - p.nodSrc);
     p.nod = ease(p.nod, stress, 9, dt);
-    const yaw = this.pointer.x * .16 + Math.sin(t * .43) * .05 * calm + (listening ? (.10 + .01 * p.strain) * calm : musing ? (mu.yaw * (1 - p.aside) + .42 * p.aside) * calm : thinking ? .16 : 0) + (speaking ? Math.sin(t * .91) * .06 * calm + (g.look || 0) * .22 * calm : 0);
-    const pitch = -this.pointer.y * .07 + Math.sin(t * .61) * .02 * calm + (musing ? mu.pitch * calm : thinking ? -.10 : 0) + (off ? .20 : 0) + (p.nod * .16 + this.insight * .10) * calm + (listening ? (.03 + heard * .035) * calm : 0) + (p.bow ?? 0) * .30 * calm;
-    const roll = Math.sin(t * .37) * .02 * calm + (listening ? (.12 + .01 * p.strain) * calm : 0) + (musing ? mu.roll * calm : 0) + (g.roll || 0) * calm + p.curious * .15 * calm + p.excited * Math.sin(t * 6.5) * .05 * calm + (speaking ? Math.sin(t * .73) * .025 * calm : 0);
+    const yaw = this.pointer.x * .16 + Math.sin(t * .43) * .05 * calm + (listening ? (.10 + .01 * p.strain) * calm : musing ? (mu.yaw * (1 - p.aside) + .42 * p.aside) * calm : thinking ? .06 : 0) + (speaking ? Math.sin(t * .91) * .06 * calm + (g.look || 0) * .22 * calm : 0);
+    const pitch = -this.pointer.y * .07 + Math.sin(t * .61) * .02 * calm + (musing ? mu.pitch * calm : thinking ? -.03 : 0) + (off ? .20 : 0) + (p.nod * .16 + this.insight * .035) * calm + (listening ? (.03 + heard * .035) * calm : 0) + (p.bow ?? 0) * .30 * calm;
+    const roll = Math.sin(t * .37) * .02 * calm + (listening ? (.12 + .01 * p.strain) * calm : 0) + (musing ? mu.roll * calm : 0) + (g.roll || 0) * calm + p.curious * .15 * calm + (speaking ? Math.sin(t * .73) * .025 * calm : 0);
     p.yaw = ease(p.yaw, yaw, 3.2, dt); p.pitch = ease(p.pitch, pitch, 5, dt); p.roll = ease(p.roll, roll, 3, dt);
-    p.brow = ease(p.brow, (listening ? .45 + heard * .25 : 0) + (musing ? mu.brow : thinking ? .35 : .22) + p.nod * 2.2 + this.insight * .7 + (g.brow || 0) + p.excited * .9 + p.curious * .45, 8, dt);
-    p.smile = ease(p.smile, off ? 0 : speaking ? .95 + p.excited * .35 + p.curious * .12 : thinking ? .35 : listening ? .8 : 1.05, 3, dt);
+    p.brow = ease(p.brow, (listening ? .45 + heard * .25 : 0) + (musing ? mu.brow : thinking ? .28 : .22) + p.nod * 2.2 + this.insight * .20 + (g.brow || 0) + p.excited * .22 + p.curious * .45, 8, dt);
+    p.smile = ease(p.smile, off ? 0 : speaking ? .95 + p.excited * .15 + p.curious * .12 : thinking ? .75 : listening ? .8 : 1.05, 3, dt);
 
     u.uTime.value = t; u.uLevel.value = m.level;
-    u.uThink.value = ease(u.uThink.value, thinking && this.whole && !this.calm && !this.person ? 1 : 0, 2.4, dt);
+    u.uThink.value = ease(u.uThink.value, thinking && this.whole && !this.calm && !this.person ? .10 : 0, 2.4, dt);
     u.uListen.value = ease(u.uListen.value, listening ? .45 + this.micLevel * 1.4 : 0, 8, dt);
     u.uDim.value = ease(u.uDim.value, off ? 1 : 0, 2, dt); this.space.uniforms.uDim.value = u.uDim.value;
     this._form(dt);
@@ -826,7 +802,7 @@ export class Persona {
       if (this.body[i]) {
         const hang = w.cape[i] * (this.calm ? .25 : 1);
         if (hang) {                                  // a breeze; a raised hand lets it fly
-          const t = this.time, fly = 1 + 1.4 * (p.rise ?? 0) + .8 * p.excited;
+          const t = this.time, fly = 1 + 1.4 * (p.rise ?? 0) + .1 * p.excited;
           z += hang * fly * (.075 * Math.sin(t * 1.5 - y * 2.1 + x * 2.6) + .035 * Math.sin(t * 2.7 - y * 3.4 - x * 4.1) - .05 * (fly - 1));
           x += hang * fly * (.050 * Math.sin(t * 1.1 - y * 1.8) + Math.sign(x) * .06 * (fly - 1));
         }

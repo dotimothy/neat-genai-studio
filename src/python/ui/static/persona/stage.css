@@ -164,10 +164,10 @@ body.agent-view .agent-stage {
 .agent-caption { font-variant-numeric: tabular-nums; }
 /* Words stay readable over a white shirt: a halo in the page's own colour. */
 .agent-caption, body.agent-view .agent-hello { text-shadow: 0 0 3px var(--bg), 0 0 8px var(--bg), 0 0 16px var(--bg), 0 0 28px var(--bg); }
-.agent-stage:not([data-character="nova"])::after { height: 46%; background: linear-gradient(to top, var(--bg) 30%, color-mix(in srgb, var(--bg) 82%, transparent) 58%, color-mix(in srgb, var(--bg) 45%, transparent) 78%, transparent); }
-.agent-stage:not([data-character="nova"]) .agent-caption { color: color-mix(in srgb, var(--text) 62%, transparent); }
-.agent-stage:not([data-character="nova"]) .agent-caption .said { color: var(--text); }
-.agent-stage:not([data-character="nova"]) .agent-caption.is-yours .said { color: var(--accent); }
+.agent-stage[data-character]::after { height: 46%; background: linear-gradient(to top, var(--bg) 30%, color-mix(in srgb, var(--bg) 82%, transparent) 58%, color-mix(in srgb, var(--bg) 45%, transparent) 78%, transparent); }
+.agent-stage[data-character] .agent-caption { color: color-mix(in srgb, var(--text) 62%, transparent); }
+.agent-stage[data-character] .agent-caption .said { color: var(--text); }
+.agent-stage[data-character] .agent-caption.is-yours .said { color: var(--accent); }
 .agent-caption .said { color: var(--text); transition: color .12s linear; }
 .agent-caption .fresh { animation: fade-in .3s ease backwards; }
 .agent-caption .said.fresh, .agent-caption.is-yours span { transition: color .25s linear; }

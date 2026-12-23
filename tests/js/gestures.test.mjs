@@ -38,7 +38,7 @@ test('the butlers bow and stay composed', () => {
     assert.equal(gestureFor('Good evening!', '', 'excited', Math.random, who), 'bow');
     for (const [mood, hands] of Object.entries(MANNERS[who].hands)) for (const h of hands) assert.ok(MOODS[mood] && GESTURES[h], h);
     for (const h of Object.values(MANNERS[who].instead)) assert.ok(GESTURES[h], h);
-    for (let r = 0; r < 1; r += .05) assert.ok(!['jazz', 'cheer', 'shrug'].includes(gestureFor('Wonderful', '', 'excited', () => r, who)));
+    for (let r = 0; r < 1; r += .05) assert.ok(!['big', 'shrug'].includes(gestureFor('Wonderful', '', 'excited', () => r, who)));
   }
 });
 

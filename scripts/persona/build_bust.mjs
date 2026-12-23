@@ -60,40 +60,50 @@ function neatTorso(p) {
   d = smin(d, cone(q, [1.22, -2.2, -.27], [1.33, -3.6, -.2], .27, .24), .12);   // upper arm
   d = smin(d, ell(q, [.42, -2.42, .10], [.48, .40, .24]), .2);                  // chest
   d = smin(d, cone(q, [.10, -1.78, .04], [.92, -1.80, -.10], .05, .05), .09);   // collarbone
+  d = smin(d, ell(q, [0, -1.68, -.10], [.56, .30, .385]), .14);                 // up to the neckline
   return d;
 }
 
 // A whole neck just under the skin, so no gap between shards shows through, and
-// a shirt collar that stands around it and folds over the shoulders.
-function neatNeck() {
-  const S = 14, V = 5, pts = [], tris = [];
+// the neckline of a T-shirt: a ribbed band that hugs the base of the neck, high
+// at the back, dipping in front, and lying on the shoulders below.
+function neckTube(radius) {
+  const S = 14, V = 7, pts = [], tris = [];
   for (let j = 0; j <= V; j++) for (let k = 0; k < S; k++) {
-    const uneven = Math.sin(j * 12.99 + k * 78.23), y = -.80 - j / V * .60 + (j && j < V ? .035 * uneven : 0);
-    const a = (k + (j % 2) * .5 + .16 * uneven) / S * 2 * Math.PI, r = .322 + .020 * (j / V) ** 2;
-    pts.push([Math.sin(a) * r, y, -.175 - .10 * (j / V) + Math.cos(a) * r]);
+    const uneven = Math.sin(j * 12.99 + k * 78.23), y = -.80 - j / V * .69 + (j && j < V ? .035 * uneven : 0);
+    const a = (k + (j % 2) * .5 + .16 * uneven) / S * 2 * Math.PI, r = radius + .055 * (j / V) ** 2;
+    pts.push([Math.sin(a) * r, y, -.175 - .06 * (j / V) + Math.cos(a) * r]);
     if (j < V) { const q = j * S + k, n = j * S + (k + 1) % S; tris.push(...(j % 2 ? [[q, q + S, n + S], [q, n + S, n]] : [[q, q + S, n], [n, q + S, n + S]])); }
   }
   return { region: 3, pts, tris };
 }
-function neatCollar() {
-  const U = 22, GAP = .004, ROWS = [[-.30, .000, .22], [0, .000, 0], [.12, .045, -.005], [.55, .115, .115], [1, .200, .235]];   // inside, fold, fall
+// The top edge at angle a around the neck, 0 in front. persona.js draws the ribs
+// and the seam from the same curve.
+const NECK_Z = -.205, BAND = .105, topEdge = (a) => -1.10 - .34 * ((Math.cos(a) + 1) / 2) ** 2;
+function neckband(skin, torso, radius) {
+  const U = 48, ROWS = [[1.5, -.130, 0], [.9, -.012, 0], [.04, -.004, 0], [0, .010, .010], [.10, .026, .024], [.55, .034, .030], [.94, .032, .026], [1.06, .012, .002]];   // down, out, off the cloth
   const pts = [], tris = [], V = ROWS.length;
-  for (let i = 0; i <= U; i++) for (const [v, out, down] of ROWS) {
-    const a = GAP + (i / U) * (2 * Math.PI - 2 * GAP), front = (Math.cos(a) + 1) / 2, tip = Math.exp(-(((Math.min(a, 2 * Math.PI - a) - GAP) / .36) ** 2));
-    const r = .425 + out * (1 + .25 * tip), top = -1.10 - .25 * front ** 1.3;
-    let p = [Math.sin(a) * r + Math.sign(Math.sin(a)) * tip * Math.max(0, v) * .10, top - down * (1 + .75 * tip * (v > .5 ? 1 : 0)), -.205 + Math.cos(a) * r + .05 * front];
-    const away = [p[0], .12, p[2] + .24], l = Math.hypot(...away), lift = v <= 0 ? .012 : .035;
-    for (let k = 0; k < 60 && v >= 0 && Math.min(neatTorso(p), neatSkin(p)) < lift; k++) p = p.map((x, n) => x + away[n] / l * .008);
+  for (let i = 0; i < U; i++) for (const [t, out, lift] of ROWS) {
+    const a = i / U * 2 * Math.PI, r = radius + out + .055 * t;
+    let p = [Math.sin(a) * r, topEdge(a) - BAND * t, NECK_Z + Math.cos(a) * r];
+    for (let k = 0; k < 90 && lift && Math.min(torso(p), skin(p)) < lift; k++) p = [p[0] + Math.sin(a) * .006, p[1] + .0012, p[2] + Math.cos(a) * .006];
     pts.push(p);
   }
   for (let i = 0; i < U; i++) for (let j = 0; j + 1 < V; j++) {
-    const q = i * V + j, n = q + V;
-    tris.push(...((i + j) % 2 ? [[q, n, q + 1], [q + 1, n, n + 1]] : [[q, n, n + 1], [q, n + 1, q + 1]]));
+    const q = i * V + j, n = (i + 1) % U * V + j;
+    tris.push(...((i + j) % 2 ? [[q, q + 1, n], [q + 1, n + 1, n]] : [[q, n + 1, n], [q, q + 1, n + 1]]));
   }
-  return { region: 7, pts, tris: tris.map(([a, b, c]) => [a, c, b]) };
+  return { region: 7, pts, tris };
+}
+/** Tucks the cloth that would show inside the neckline under the band; true if it moved. */
+function tuck(p, radius) {
+  const a = Math.atan2(p[0], p[2] - NECK_Z), y = topEdge(a) - BAND * .6, r = radius + .045;
+  if (Math.hypot(p[0], p[2] - NECK_Z) > r || p[1] < y) return false;
+  p[0] = Math.sin(a) * r; p[1] = y; p[2] = NECK_Z + Math.cos(a) * r;
+  return true;
 }
 
-const NEAT = { skin: neatSkin, hair: neatHair, torso: neatTorso, shirt: true, parts: () => [neatNeck(), neatCollar()] };
+const NEAT = { skin: neatSkin, hair: neatHair, torso: neatTorso, shirt: true, neckline: .405, parts: () => [neckTube(.322), neckband(neatSkin, neatTorso, .405)], neckTube, neckband };
 const shape = WHO === 'bust' ? NEAT : (await import(`./${WHO}.mjs`)).default(NEAT);
 const { skin, hair, torso: torsoField } = shape;
 const headField = (p) => Math.min(skin(p), hair(p));
@@ -190,7 +200,8 @@ const torso = shell({
   field: torsoField, center: [0, -2.35, -.22], floor: -.80, fixed: [], tries: 9000,
   spacing: (p) => (p[2] < -.35 ? .30 : .205),
 });
-torso.tris = torso.tris.filter((t) => t.reduce((s, i) => s + torso.pts[i][1], 0) / 3 > -3.35);
+const tucked = torso.pts.map((p) => !!shape.neckline && tuck(p, shape.neckline));
+torso.tris = torso.tris.filter((t) => t.reduce((s, i) => s + torso.pts[i][1], 0) / 3 > -3.35 && !t.every((i) => tucked[i]));
 
 // One vertex list. Regions: 0 skin, 1 hair, 2 lips, 3 neck, 4 body, 5 brow, 6 lid.
 const v = [], tag = [], tri = [], region = [];

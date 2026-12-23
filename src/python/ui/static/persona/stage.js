@@ -448,7 +448,7 @@ function settingRow(id, label, control, before) {
   appearance?.append(row);
 }
 const hands = document.createElement('input');
-hands.type = 'checkbox'; hands.checked = localStorage.getItem(HANDS_KEY) !== 'off';
+hands.type = 'checkbox'; hands.checked = localStorage.getItem(HANDS_KEY) === 'on';
 hands.addEventListener('change', () => { localStorage.setItem(HANDS_KEY, hands.checked ? 'on' : 'off'); if (persona) persona.hands = hands.checked; });
 
 const daytime = () => { const h = new Date().getHours(); return h >= 4 && h < 12 ? 'Good Morning' : h >= 12 && h < 18 ? 'Good Afternoon' : 'Good Evening'; };

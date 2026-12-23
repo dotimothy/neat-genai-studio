@@ -282,20 +282,21 @@ choice.
   about once a second; words still in doubt are faint. The question itself is
   transcribed once more when you finish.
 - **To stop an answer**, press **Stop**, the red button in the message box, or **Esc**.
-- **It acts out the conversation**: it leans in to listen, looks away to think, now and then with a hand on
-  its chin (each reasoning token sends a spark through the seams), presents statements,
-  gets curious with questions and excited with exclamations. A few English words have
+- **It acts out the conversation**: it leans in to listen, glances away to think while faint sparks cross
+  the seams, gets curious with questions and brightens a little with exclamations. It can
+  also talk with its hands, which is off by default. A few English words then have
   a gesture of their own ("first", "never", "hello"); see `gestures.js`.
-  **Settings → Appearance → Agent view: hand gestures** turns them off.
-- **Seven characters**: Neat (in a white SiMa.ai shirt) and Nova, made of shards;
+  **Settings → Appearance → Agent view: hand gestures** turns them on.
+- **Seven characters**: Neat and Nova, made of shards, in a white SiMa.ai T-shirt;
   Timothy and Tessa, realistic ones in a SiMa.ai polo; Whitmore and Winifred, butlers in
   full livery; and SiMaSuperman, a caped hero with the mark on a chip across the chest.
   Switch in **Settings → Appearance → Agent view: character**, or with the person
   button at the top right of the stage. The browser remembers the choice. With
   Supertonic, each speaks with a voice of its own in the agent view; the voice in
   Settings is for the chat view. The butlers and the hero also have a manner of
-  speaking and gestures to match. Voices and manners are in
-  `src/python/ui/characters.py`, looks in `static/persona/looks.js`, and
+  speaking and gestures to match. All of them know the basics about SiMa.ai, Modalix
+  and Palette, and point to sima.ai for what they do not know, such as prices. Voices,
+  manners and these facts (`_ABOUT_SIMA`) are in `src/python/ui/characters.py`, looks in `static/persona/looks.js`, and
   `scripts/persona/` builds the sculpts.
 - **A splash screen** opens the Studio, and the character forms as it ends. Any key or a
   tap skips it; **Settings → Appearance → Splash screen** turns it off.

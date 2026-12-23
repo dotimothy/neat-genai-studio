@@ -54,7 +54,7 @@ from asr_metadata import (
     analyze_transcription,
     normalize_language_code,
 )
-from characters import ask_for_manner, voice_of
+from characters import ask_for_manner, tell_about_sima, voice_of
 from language_id import LANGUAGES, ask_for_language, detect_language
 import kokoro_tts
 import supertonic_tts
@@ -2778,6 +2778,7 @@ class AppContext:
                             break
                 logging.info(f"Using single-shot mode (history disabled, {len(conversation_history)} messages)")
 
+            conversation_history = tell_about_sima(conversation_history, character)
             # The language comes last: a manner described in English after it wins over it.
             conversation_history = ask_for_language(
                 ask_for_manner(conversation_history, character), answer_language)

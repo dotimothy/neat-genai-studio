@@ -9,6 +9,7 @@ is installed).
 from __future__ import annotations
 
 import json
+import math
 import re
 import shutil
 import subprocess
@@ -122,17 +123,54 @@ class CastTests(unittest.TestCase):
                     self.assertEqual(len(bust["mask"]), count)
                     self.assertIn(f"  {bust.get('look', 'person')}: look({{", looks)
 
-    def test_neat_wears_a_shirt_with_a_closed_collar(self):
-        bust = json.loads(_read(PERSONA / "bust.json"))
-        self.assertTrue(bust["shirt"])
-        collar = {v for t, r in enumerate(bust["region"]) if r == 7 for v in bust["triangles"][t * 3:t * 3 + 3]}
-        xs = [bust["positions"][v * 3] for v in collar if bust["positions"][v * 3 + 2] > 0]
-        self.assertLess(min(x for x in xs if x > 0) - max(x for x in xs if x < 0), 40)     # thousandths
+    def test_the_shard_characters_wear_a_t_shirt(self):
+        for file in ("bust.json", "nova.json"):
+            with self.subTest(sculpt=file):
+                bust = json.loads(_read(PERSONA / file))
+                self.assertTrue(bust["shirt"])
+                band = {v for t, r in enumerate(bust["region"]) if r == 7 for v in bust["triangles"][t * 3:t * 3 + 3]}
+                points = [bust["positions"][v * 3:v * 3 + 3] for v in band]
+                # The neckband goes all the way round, and dips in front.
+                turns = sorted({round(math.degrees(math.atan2(x, z + 205))) for x, _, z in points})
+                self.assertLess(max(b - a for a, b in zip(turns, turns[1:])), 12)
+                top = lambda side: max(y for x, y, z in points if abs(x) < 60 and (z + 205) * side > 0)
+                self.assertGreater(top(-1) - top(1), 250)          # thousandths
+
+    def test_hands_rest_unless_asked_for(self):
+        self.assertIn("hands.checked = localStorage.getItem(HANDS_KEY) === 'on'", _read(PERSONA / "stage.js"))
+        self.assertIn("this.hands = false;", _read(PERSONA / "persona.js"))
 
     def test_the_language_is_asked_for_last(self):
         # The other way round, the butlers answered Japanese and Spanish in English.
         route = _read(UI / "flask_app.py")
         self.assertRegex(route, r"ask_for_language\(\s*ask_for_manner\(conversation_history, character\), answer_language\)")
+
+    def test_every_character_knows_about_sima(self):
+        import sys
+        if str(UI) not in sys.path:
+            sys.path.insert(0, str(UI))
+        from characters import CHARACTERS, tell_about_sima
+        self.assertIn("tell_about_sima(conversation_history, character)", _read(UI / "flask_app.py"))
+        question = {"role": "user", "content": "What is Modalix?"}
+        for character, about in CHARACTERS.items():
+            with self.subTest(character=character):
+                system, asked = tell_about_sima([question], character)
+                self.assertEqual((system["role"], asked), ("system", question))
+                self.assertIn(f"You are {about['name']},", system["content"])
+                self.assertIn("50 TOPS", system["content"])
+                self.assertLess(len(system["content"]), 2200)      # every reply reads it first
+        # The prompt from Settings stays first, and the stored history is left alone.
+        history = [{"role": "system", "content": "Be brief."}, question]
+        self.assertTrue(tell_about_sima(history, "neat")[0]["content"].startswith("Be brief.\n\nYou are Neat"))
+        self.assertEqual(history[0]["content"], "Be brief.")
+        # Vision models take a list of parts.
+        parts = [{"type": "text", "text": "Be brief."}]
+        seen = {"role": "user", "content": [{"type": "text", "text": "What is this?"}]}
+        self.assertEqual([p["type"] for p in tell_about_sima([seen], "neat")[0]["content"]], ["text"])
+        self.assertEqual(len(tell_about_sima([{"role": "system", "content": parts}, seen], "neat")[0]["content"]), 2)
+        self.assertEqual(len(parts), 1)
+        for nobody in ("", None, "someone"):                       # the chat view has no character
+            self.assertIs(tell_about_sima(history, nobody), history)
 
     def test_voices_and_manners_belong_to_characters(self):
         import sys

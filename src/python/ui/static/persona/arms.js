@@ -25,7 +25,7 @@ function limb(path, tip, rnd) {
   return pos;
 }
 
-const CONTACT = new Set(['chin', 'chest', 'fist', 'hips']);
+const CONTACT = new Set(['chest', 'fist', 'hips']);
 // Elbow, wrist, fingers: how soon each follows, how stiff it is, how far it drifts.
 const FOLLOW = [16, 9, 7], STIFF = [7, 9.5, 11.5], DRIFT = [.012, .028, .03];
 

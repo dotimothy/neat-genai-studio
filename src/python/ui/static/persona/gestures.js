@@ -9,7 +9,6 @@ const pose = (e, f, h, c, t, s = .3) => [...e, ...f, ...h, ...c, t, s];
 export const POSES = {
   low: pose([-1.52, -3.42, -.05], [1.12, .7, -.42], [.15, 0, -.10], [.26, .32, .38, .44], .3),        // at rest, below the frame
   side: pose([-1.46, -3.42, -.16], [2.95, 0, .04], [.1, 0, 0], [.30, .34, .40, .46], .3),          // hanging, for a character whose arms never leave
-  chin: pose([-1.22, -3.16, .86], [-.04, 2.75, -.42], [.10, 0, -.06], [.10, .95, 1, 1], .35, 0),
   open: pose([-1.72, -3.12, .65], [.10, .15, .22], [-.10, 0, .12], [.10, .10, .14, .20], .05, .9),
   offer: pose([-1.64, -3.05, .55], [.62, 2.5, .12], [.25, 0, .10], [.12, .16, .22, .28], .0, .5),
   point: pose([-1.66, -3.05, .65], [.05, .25, .06], [0, 0, 0], [0, 1, 1, 1], .95, 0),
@@ -19,7 +18,6 @@ export const POSES = {
   wide: pose([-1.66, -3.12, .55], [.12, .20, .34], [-.15, 0, .34], [.05, .05, .08, .12], 0, 1),
   present: pose([-1.56, -3.12, .65], [.42, 1.9, .40], [-.10, 0, .30], [.06, .08, .12, .16], 0, .5),
   cheer: pose([-1.76, -2.40, .45], [-.05, .30, .06], [.05, 0, -.04], [1, 1, 1, 1], .95, 0),
-  jazz: pose([-1.82, -2.47, .55], [-.05, .10, .12], [-.12, 0, .06], [0, 0, 0, .04], 0, 1.3),
   indicate: pose([-1.54, -2.95, .65], [.18, .35, .62], [0, 0, .30], [0, 1, 1, 1], .9, 0),
   hips: pose([-2.00, -2.62, -.10], [2.95, 0, .72], [.1, 0, .2], [1, 1, 1, 1], .9, 0),
   fist: pose([-1.96, -2.93, 1.12], [-.10, 2.9, -1.02], [.05, 0, -.10], [1, 1, 1, 1], .95, 0),
@@ -48,7 +46,6 @@ export const GESTURES = {
   // Beside a picture, which stands on the viewer's right.
   indicate: { right: 'indicate', look: .8 }, regard: { right: 'present', look: .9 },
   ask: { left: 'offer', roll: .05 },
-  cheer: { left: 'cheer', right: 'cheer', sway: [.09, 8.5] }, jazz: { left: 'jazz', right: 'jazz', sway: [.10, 10] },
   precise: { right: 'pinch' }, chop: { left: 'chop' }, frame: { left: 'chop', right: 'chop' },
 };
 // Hands for each manner of speaking, when no single word asks for a gesture.
@@ -56,7 +53,7 @@ export const MOODS = {
   present: { hands: ['present', 'both', 'showcase', 'precise', 'chop', 'unveil', 'frame'] },
   showing: { hands: ['regard', 'indicate'] },
   curious: { hands: ['ask', 'shrug', 'both'] },
-  excited: { hands: ['jazz', 'cheer', 'big'] },
+  excited: { hands: ['open', 'offer', 'both'] },
 };
 /** How a character carries itself, where that differs: hands per mood, and what
  *  it does instead of a gesture that would not suit it. */
@@ -65,7 +62,7 @@ const SERVICE = {
   instead: { hello: 'bow', shrug: 'offer', big: 'open', you: 'offer', no: 'chop' },
 };
 const HEROIC = {
-  hands: { present: ['power', 'both', 'showcase', 'chop', 'unveil', 'pledge'], curious: ['ask', 'both'], excited: ['soar', 'cheer', 'power'], showing: ['regard', 'indicate'] },
+  hands: { present: ['power', 'both', 'showcase', 'chop', 'unveil', 'pledge'], curious: ['ask', 'both'], excited: ['power', 'pledge'], showing: ['regard', 'indicate'] },
   instead: { hello: 'soar', shrug: 'both', me: 'pledge' },
 };
 export const MANNERS = { butler: SERVICE, winifred: SERVICE, hero: HEROIC };
