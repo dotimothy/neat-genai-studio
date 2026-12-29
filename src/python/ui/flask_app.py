@@ -54,6 +54,9 @@ from asr_metadata import (
     analyze_transcription,
     normalize_language_code,
 )
+from characters import ask_for_manner, tell_about_sima, voice_of
+from language_id import LANGUAGES, ask_for_language, detect_language
+import kokoro_tts
 import supertonic_tts
 import backend_mode
 from audio_api import (
@@ -177,6 +180,9 @@ def _supervisor_pid():
     return None
 
 
+# Tells one run of the Studio from the next, for a page that waits for a restart.
+INSTANCE = os.urandom(6).hex()
+
 genai_app = None
 ttfs = 0
 
@@ -252,13 +258,15 @@ def stop_service():
 def handle_shutdown_signal(signum, _frame):
     logging.info("Received signal %s; stopping RAG database service", signum)
     stop_service()
-    # Let the Supertonic worker close its MLA runners instead of dying with
-    # the process group.
+    # Let the MLA workers close their runners instead of dying with the
+    # process group.
     supertonic_tts.terminate_worker()
+    kokoro_tts.terminate_worker()
     raise KeyboardInterrupt
 
 atexit.register(stop_service)
 atexit.register(supertonic_tts.terminate_worker)
+atexit.register(kokoro_tts.terminate_worker)
 signal.signal(signal.SIGTERM, handle_shutdown_signal)
 
 class AppConstants:
@@ -297,6 +305,12 @@ class TalkController:
         # Supertonic is preferred whenever it loaded: it runs on the MLA and
         # speaks every language the Studio offers except Norwegian.
         self.prefer_supertonic = False
+        self.kk = None              # Kokoro MLA engine, loaded on first use
+        self.kk_lock = threading.Lock()   # guards the Kokoro load and voice choice
+        self.kk_selected = dict(kokoro_tts.DEFAULT_VOICES)   # voice per language
+        # Kokoro speaks eight languages; for the others the engine preferred
+        # before it was selected keeps answering.
+        self.prefer_kokoro = False
         self.browser_tts = False    # when True, no server synthesis — the client speaks via Web Speech
         self.utterance_speed = 1.0
         self.missing_voice_warnings = set()
@@ -321,7 +335,8 @@ class TalkController:
         self._reset_tps_counters()
 
         self.current_language = 'en'
-        self.supported_langs = supported_langs or ['en']
+        self.character_voice = None  # a character's own Supertonic speaker, for this reply
+        self.supported_langs = self._spoken_languages(langs)
         self._log_tts_coverage()
         # When False, spoken responses (PiperTTS) are skipped entirely — no
         # synthesis compute and no audio_chunk emitted.
@@ -343,14 +358,18 @@ class TalkController:
             return None
         if eng is self.st:
             return 'supertonic'
+        if eng is self.kk:
+            return 'kokoro'
         if eng is self.pp or getattr(eng, 'studio_voice_key', None):
             return 'piper-plus'
         return 'piper-tts'
 
-    def _engine_voice(self, eng):
+    def _engine_voice(self, eng, language=None):
         """Speaker label for the metrics strip, where an engine has one."""
         if eng is not None and eng is self.st:
             return self.st.voice
+        if eng is not None and eng is self.kk:
+            return self.kk.voice_for(language)
         if eng is not None and getattr(eng, 'studio_voice_key', None):
             return eng.studio_voice_key      # the voice this instance was built for
         return None
@@ -362,7 +381,9 @@ class TalkController:
         for lang in self.supported_langs:
             effective, eng = self._get_piper(lang)
             name = self._engine_name(eng)
-            if name is None:
+            if name is None and self._kokoro_speaks(lang):
+                logging.info("TTS coverage: %s -> kokoro (loads on first use)", lang)
+            elif name is None:
                 logging.info("TTS coverage: %s -> browser/text only", lang)
             elif effective != lang:
                 logging.info("TTS coverage: %s -> %s (via '%s' voice)", lang, name, effective)
@@ -371,6 +392,19 @@ class TalkController:
 
     def set_language(self, lang):
         self.current_language = lang if lang in self.supported_langs else 'xx'
+
+    def _language_of(self, text):
+        """The language to speak this piece of the answer in: the one it is
+        written in. A piece that does not tell keeps the answer's language."""
+        known = '' if self.current_language == 'xx' else self.current_language
+        # Two common words at least, so that one foreign word changes nothing.
+        found = detect_language(text, known, least=1.2)
+        if not found or found == self.current_language:
+            return self.current_language
+        spoken = found if found in self.supported_langs else 'xx'
+        if len(text.split()) >= 4 or found in ('ja', 'zh', 'ko', 'th'):
+            self.current_language = spoken        # the answer goes on in it
+        return spoken
 
     def set_tts_enabled(self, enabled):
         self.tts_enabled = bool(enabled)
@@ -381,7 +415,7 @@ class TalkController:
         except (TypeError, ValueError):
             speed = 1.0
         self.utterance_speed = max(0.5, min(2.0, speed))
-        for eng in list(self.pipers.values()) + [self.pp, self.st]:
+        for eng in list(self.pipers.values()) + [self.pp, self.st, self.kk]:
             if eng is not None and hasattr(eng, 'set_utterance_speed'):
                 eng.set_utterance_speed(self.utterance_speed)
 
@@ -557,6 +591,64 @@ class TalkController:
             "current": self.st.voice,
         }
 
+    # -- Kokoro (MLA, loaded on first use) ---------------------------------------
+    def _spoken_languages(self, langs):
+        """`langs`, then every other language an engine speaks, not just the
+        ones in the UI. Kokoro counts once installed: it loads on first use."""
+        extra = set(getattr(self.st, 'languages', None) or ())
+        extra |= {lang for lang in kokoro_tts.LANGUAGES if self._kokoro_speaks(lang)}
+        return list(langs) + sorted((extra & set(LANGUAGES)) - set(langs))
+
+    def _kokoro_speaks(self, language=None):
+        """True when Kokoro is loaded, or installed, and speaks `language`."""
+        if self.kk is not None:
+            return language is None or self.kk.supports(language)
+        return (language is None or language in kokoro_tts.LANGUAGES) and kokoro_tts.available()
+
+    def _ensure_kokoro_loaded(self):
+        """Load Kokoro when it is installed and not resident yet. It stays out of
+        MLA memory until someone asks for it. A failed load is retried on the
+        next request. Returns the engine, or None."""
+        with self.kk_lock:
+            if self.kk is None and kokoro_tts.available():
+                try:
+                    kk = kokoro_tts.KokoroTTS(voices=self.kk_selected)
+                    kk.set_utterance_speed(self.utterance_speed)
+                    self.kk = kk
+                except Exception as e:  # noqa: BLE001
+                    logging.warning("Failed to load the Kokoro engine: %s", e)
+                    kokoro_tts.shutdown_worker()
+            return self.kk
+
+    def set_kokoro_voice(self, voice):
+        """Choose the Kokoro voice for the language it speaks. Works before the
+        engine is loaded. Returns True on success."""
+        voice = (voice or "").strip().lower()
+        with self.kk_lock:
+            if voice not in (self.kk.voices if self.kk is not None else kokoro_tts.VOICES):
+                return False
+            self.kk_selected[kokoro_tts.voice_language(voice)] = voice
+            if self.kk is not None:
+                self.kk.set_voice(voice)
+            return True
+
+    def kokoro_voice_for(self, language):
+        """The Kokoro voice in use for `language`, loaded or not."""
+        return (self.kk.voice_for(language) if self.kk is not None
+                else self.kk_selected.get(language))
+
+    def kokoro_voices(self, language=None):
+        """Kokoro voices (of one language) and the current one, for the UI picker."""
+        if not self._kokoro_speaks(language):
+            return {"voices": [], "current": None}
+        voices = [v for v in (self.kk.voices if self.kk is not None else kokoro_tts.VOICES)
+                  if language is None or kokoro_tts.voice_language(v) == language]
+        return {
+            "voices": [{"key": v, "label": kokoro_tts.voice_label(v),
+                        "language": kokoro_tts.voice_language(v)} for v in voices],
+            "current": self.kokoro_voice_for(language),
+        }
+
     # -- deferred CPU engine loading -------------------------------------------
     def _installed_piper_plus(self, language=None):
         """Catalogued piper-plus models on disk (optionally speaking `language`)."""
@@ -601,10 +693,10 @@ class TalkController:
 
     def set_voice_engine(self, engine, language=None):
         """Choose the preferred TTS engine for languages several can speak.
-        'supertonic' -> the MLA engine; 'piper-plus' -> prefer piper-plus;
+        'supertonic' / 'kokoro' -> that MLA engine; 'piper-plus' -> prefer piper-plus;
         'piper-tts' -> prefer rhasspy piper; 'browser' -> client-side speech.
-        Languages only one engine supports are unaffected. CPU engines that
-        were deferred at startup load here, on first selection."""
+        Languages only one engine supports are unaffected. Engines that were
+        deferred at startup load here, on first selection."""
         engine = (engine or "").strip().lower()
         if engine in ("browser", "web", "webspeech", "web-speech"):
             self.browser_tts = True
@@ -613,17 +705,25 @@ class TalkController:
                 return False
             self.browser_tts = False
             self.prefer_supertonic = True
+            self.prefer_kokoro = False
+        elif engine in ("kokoro", "kokoro-tts"):
+            if self._ensure_kokoro_loaded() is None:
+                return False
+            self.browser_tts = False
+            self.prefer_kokoro = True
         elif engine in ("piper-plus", "piperplus", "pp"):
             if not self._ensure_piper_plus_loaded():
                 return False
             self.browser_tts = False
             self.prefer_supertonic = False
+            self.prefer_kokoro = False
             self.prefer_piper_plus = True
         elif engine in ("piper-tts", "pipertts", "piper", "rhasspy"):
             if not self._ensure_pipers_loaded(language):
                 return False
             self.browser_tts = False
             self.prefer_supertonic = False
+            self.prefer_kokoro = False
             self.prefer_piper_plus = False
         else:
             return False
@@ -633,6 +733,8 @@ class TalkController:
     def _preferred_engine_key(self):
         if self.browser_tts:
             return "browser"
+        if self.prefer_kokoro and self.kk is not None:
+            return "kokoro"
         if self.prefer_supertonic and self.st is not None:
             return "supertonic"
         return "piper-plus" if self.prefer_piper_plus else "piper-tts"
@@ -654,6 +756,9 @@ class TalkController:
         if st_ok:
             engines.append({"key": "supertonic", "label": "Supertonic 3 (MLA, multilingual)",
                             "loaded": True})
+        if self._kokoro_speaks(language):
+            engines.append({"key": "kokoro", "label": "Kokoro (MLA, multilingual)",
+                            "loaded": self.kk is not None})
         if pp_ok:
             engines.append({"key": "piper-plus", "label": "piper-plus (multilingual)",
                             "loaded": pp_loaded})
@@ -675,6 +780,8 @@ class TalkController:
                 _, eng = self._get_piper(language)
                 if eng is not None and eng is self.st:
                     current = "supertonic"
+                elif eng is not None and eng is self.kk:
+                    current = "kokoro"
                 elif eng is not None and eng is self.pp:
                     current = "piper-plus"
                 elif eng is not None and eng in self.pipers.values():
@@ -687,12 +794,15 @@ class TalkController:
     def _get_piper(self, language, load=False):
         """Route a language to the best available TTS engine, returning
         ``(effective_language, engine)`` or ``(None, None)`` when nothing can
-        speak it. Preference: Supertonic (when preferred) → piper-plus (when
-        preferred) → a dedicated catalogued voice → piper-plus → Supertonic →
-        English as a *latin-script only* fallback.
+        speak it. Preference: Kokoro (when preferred) → Supertonic (when
+        preferred) → piper-plus (when preferred) → a dedicated catalogued voice
+        → piper-plus → Supertonic → Kokoro → English as a *latin-script only*
+        fallback.
         CJK/Korean never fall back to an English voice — better silent than
         mispronounced. With ``load=True`` (synthesis paths) an installed but
-        deferred dedicated voice is loaded before it is chosen."""
+        deferred dedicated voice, or Kokoro, is loaded before it is chosen."""
+        if self.prefer_kokoro and self.kk is not None and self.kk.supports(language):
+            return language, self.kk
         if self.prefer_supertonic and self.st is not None and self.st.supports(language):
             return language, self.st
         if self.prefer_piper_plus and self.pp is not None and self.pp.supports(language):
@@ -706,6 +816,10 @@ class TalkController:
         # Supertonic covers languages no CPU voice is installed for (incl. Korean).
         if self.st is not None and self.st.supports(language):
             return language, self.st
+        if self._kokoro_speaks(language):
+            kk = self._ensure_kokoro_loaded() if load else self.kk
+            if kk is not None and kk.supports(language):
+                return language, kk
         if language not in ('ja', 'ko', 'zh'):
             if 'en' in self.pipers:
                 return 'en', self.pipers['en']
@@ -804,11 +918,12 @@ class TalkController:
         start_time = time.time()
         sanitized_sentence = self._sanitize_for_tts(self.totalk)
         logging.info(f"{self.full_response} : {sanitized_sentence}")
+        language = self._language_of(sanitized_sentence)
 
         if (
             not force
             and self.tts_enabled
-            and self.current_language != 'xx'
+            and language != 'xx'
             and self.chunk_count < self.permissive_chunks
             and len(sanitized_sentence) < self.min_chars_first_chunks
         ):
@@ -824,7 +939,7 @@ class TalkController:
         elif sanitized_sentence in self.full_response:
             logging.info(f"Skipping synthesis for repeated text: {self.totalk}")
             self._reset_tps_counters()
-        elif self.tts_enabled and self.current_language != 'xx':
+        elif self.tts_enabled and language != 'xx':
             if self.browser_tts:
                 if generation_id is not None and not genai_app.is_generation_current(generation_id):
                     return
@@ -832,26 +947,29 @@ class TalkController:
                 genai_app.emit('audio_chunk', {
                     'text': sanitized_sentence.strip(),
                     'browser': True,
-                    'lang': self.current_language,
+                    'lang': language,
                     'tps': round(self.tps, 2),
                     'engine': 'browser',
                 })
                 self.chunk_count += 1
             else:
-                _, piper = self._get_piper(self.current_language, load=True)
+                _, piper = self._get_piper(language, load=True)
                 if piper is None:
-                    self._warn_missing_voice_once(self.current_language)
+                    self._warn_missing_voice_once(language)
                 else:
                     self.full_response.append(sanitized_sentence)
+                    # Only Supertonic can change speakers per sentence.
+                    speaker = self.character_voice if piper is self.st else None
+                    as_character = {'voice': speaker} if speaker else {}
                     audio_duration = 0.0
                     elapsed_time = 0.0
                     if hasattr(piper, 'synthesize_stream'):
                         buffers = piper.synthesize_stream(
-                            sanitized_sentence, language=self.current_language
+                            sanitized_sentence, language=language, **as_character
                         )
                     else:
                         buffers = [piper.synthesize(
-                            sanitized_sentence, language=self.current_language
+                            sanitized_sentence, language=language, **as_character
                         )]
                     try:
                         for buffer in buffers:
@@ -866,7 +984,7 @@ class TalkController:
                                 'tps': round(self.tps, 2),
                                 'rtf': round(rtf, 2),
                                 'engine': self._engine_name(piper),
-                                'voice': self._engine_voice(piper),
+                                'voice': speaker or self._engine_voice(piper, language),
                             })
                     finally:
                         close = getattr(buffers, 'close', None)
@@ -965,6 +1083,7 @@ class TalkController:
     ENGINE_REFUSALS = {
         'not-installed': 'that engine is not installed on this Studio',
         'no-voice': 'that engine has no voice for the requested language',
+        'load-failed': 'that engine is installed but failed to load; see the Studio log',
         'none': 'no TTS engine can speak the requested language',
     }
 
@@ -990,6 +1109,16 @@ class TalkController:
             if self.st.supports(language):
                 return language, self.st
             raise self.EngineUnavailable('no-voice', key)
+        if key == 'kokoro':
+            if not self._kokoro_speaks():
+                raise self.EngineUnavailable('not-installed', key)
+            if self._kokoro_speaks(language):
+                kk = self._ensure_kokoro_loaded()
+                if kk is None:
+                    raise self.EngineUnavailable('load-failed', key)
+                if kk.supports(language):
+                    return language, kk
+            raise self.EngineUnavailable('no-voice', key)
         if key == 'piper-plus':
             if not self._installed_piper_plus():
                 raise self.EngineUnavailable('not-installed', key)
@@ -1011,7 +1140,8 @@ class TalkController:
         dispatched to exactly that engine (``EngineUnavailable`` when it cannot
         serve ``language``); other values use the router, which raises the same
         when no engine can speak the language. ``voice`` selects a Supertonic
-        speaker (F1-F5, M1-M5) for this request only. The Piper engines have one
+        speaker (F1-F5, M1-M5) or a Kokoro voice of the requested language for
+        this request only. The Piper engines have one
         loaded voice per language (chosen in the Studio's voice settings), so a
         ``voice`` naming anything else is refused with ``AudioApiError`` (400)
         rather than answered with a different voice than was asked for.
@@ -1034,6 +1164,14 @@ class TalkController:
                     400, f"voice '{requested_voice}' is not a Supertonic voice "
                     f"(one of {', '.join(self.st.voices)})", 'voice')
             used_voice = requested_voice or self.st.voice
+            buffer = piper.synthesize(sanitized_text, language=language, voice=used_voice, speed=speed)
+        elif piper is self.kk:
+            offered = [v for v in piper.voices if kokoro_tts.voice_language(v) == language]
+            if requested_voice and requested_voice not in offered:
+                raise AudioApiError(
+                    400, f"voice '{requested_voice}' is not a Kokoro voice for '{language}' "
+                    f"(one of {', '.join(offered)})", 'voice')
+            used_voice = requested_voice or piper.voice_for(language)
             buffer = piper.synthesize(sanitized_text, language=language, voice=used_voice, speed=speed)
         else:
             used_voice = self._engine_voice(piper) or self._piper_voice_id(language)
@@ -1085,6 +1223,17 @@ class TalkController:
                     for v in self.st.voices
                 ],
             }
+        kokoro = None
+        kokoro_offer = self.kokoro_voices()['voices']
+        if kokoro_offer:
+            kokoro = {
+                'languages': sorted({v['language'] for v in kokoro_offer}),
+                'voices': [
+                    {'id': v['key'], 'label': v['label'], 'language': v['language'],
+                     'default': v['key'] == self.kokoro_voice_for(v['language'])}
+                    for v in kokoro_offer
+                ],
+            }
         pp_voices = catalog_voices(VOICE_CATALOG, engine="piper-plus")
         pp_installed = {v['id'] for v in self._installed_piper_plus()}
         piper_plus = None
@@ -1112,7 +1261,7 @@ class TalkController:
             }
         return build_voices_listing(
             self.voice_engine()['engines'],
-            supertonic=supertonic, piper_plus=piper_plus, piper_tts=piper_tts,
+            supertonic=supertonic, kokoro=kokoro, piper_plus=piper_plus, piper_tts=piper_tts,
             default_engine=None if self.browser_tts else self._preferred_engine_key(),
         )
 
@@ -1875,6 +2024,23 @@ class AppContext:
             return jsonify({'status': 'ok',
                             'current': self.talk_ctrl.supertonic_voices()['current']})
 
+        @self.app.route('/kokoro/voices', methods=['GET'])
+        def kokoro_voices():
+            if self.talk_ctrl is None:
+                return jsonify({'voices': [], 'current': None})
+            lang = (request.args.get('lang') or '').strip() or None
+            return jsonify(self.talk_ctrl.kokoro_voices(lang))
+
+        @self.app.route('/kokoro/select', methods=['POST'])
+        def kokoro_select():
+            data = request.get_json(silent=True) or {}
+            key = str(data.get('key') or data.get('voice') or '').strip()
+            if self.talk_ctrl is None or not key:
+                return jsonify({'status': 'error', 'error': 'no voice key'}), 400
+            if not self.talk_ctrl.set_kokoro_voice(key):
+                return jsonify({'status': 'error', 'error': 'unknown Kokoro voice'}), 400
+            return jsonify({'status': 'ok', 'current': key.lower()})
+
         @self.app.route('/voices', methods=['GET'])
         def list_voices():
             lang = request.args.get('lang', 'en')
@@ -2180,6 +2346,27 @@ class AppContext:
             threading.Thread(target=_shutdown, name="gui-shutdown", daemon=True).start()
             return jsonify({'status': 'shutting-down'})
 
+        @self.app.route('/restart', methods=['POST'])
+        def restart_studio():
+            # run.sh shuts both processes down like /shutdown does, then starts
+            # itself again. Without it there is nobody to start the Studio.
+            pid = _supervisor_pid() if os.environ.get('NEAT_RUN_CAN_RESTART') == '1' else None
+            try:
+                if pid:
+                    os.kill(pid, 0)      # still there?
+            except OSError:
+                pid = None
+            if not pid:
+                return jsonify({'error': 'This Studio was not started by run.sh, or by an older '
+                                         'one. Restart it on the board.'}), 409
+
+            def _restart():
+                time.sleep(0.6)          # let the response out first
+                os.kill(pid, signal.SIGUSR1)
+            logging.info("Restart requested from the web UI")
+            threading.Thread(target=_restart, name="gui-restart", daemon=True).start()
+            return jsonify({'status': 'restarting', 'instance': INSTANCE})
+
         @self.app.route('/models/card', methods=['GET'])
         def models_card():
             name = request.args.get('name', '')
@@ -2366,8 +2553,8 @@ class AppContext:
 
             # Handle form fields
             language = request.form.get('language', 'auto')
-            # For typed prompts while ASR is in auto mode, keep using the most
-            # recently detected UI language (English before the first recording).
+            # The language of the conversation so far (English at first): what a
+            # typed prompt is taken to be in when its own words do not tell.
             response_language = normalize_language_code(
                 request.form.get('responseLanguage', '')
             ) or 'en'
@@ -2428,6 +2615,8 @@ class AppContext:
             # Set before any tokens are enqueued so the worker never synthesizes.
             self.talk_ctrl.set_tts_enabled(enable_tts)
             self.talk_ctrl.set_utterance_speed(utterance_speed)
+            character = request.form.get('character', '')
+            self.talk_ctrl.character_voice = voice_of(character)
             had_active_generation = self.interrupt_active_generation(
                 preserve_partial=include_chat_history
             )
@@ -2462,8 +2651,11 @@ class AppContext:
                 logging.info(f"Attached board-camera frame (via {tool})")
 
             # If textchat is present, use it directly
+            answer_language = initial_tts_language
             if chat:
                 query_str = chat
+                answer_language = detect_language(chat, initial_tts_language) or initial_tts_language
+                self.talk_ctrl.set_language(answer_language)
             elif audio_file:
                 try:
                     # Use MLA Backend transcription - read directly from FileStorage
@@ -2505,6 +2697,7 @@ class AppContext:
                         # detected language. Unsupported languages intentionally
                         # produce text only instead of using a mismatched voice.
                         self.talk_ctrl.set_language(asr['tts_language'] or 'xx')
+                        answer_language = asr['language'] or answer_language
 
                         # Name the model that actually served this request, so
                         # the browser cannot credit a model that was switched to
@@ -2585,12 +2778,18 @@ class AppContext:
                             break
                 logging.info(f"Using single-shot mode (history disabled, {len(conversation_history)} messages)")
 
+            conversation_history = tell_about_sima(conversation_history, character)
+            # The language comes last: a manner described in English after it wins over it.
+            conversation_history = ask_for_language(
+                ask_for_manner(conversation_history, character), answer_language)
+
             if compare_models:
                 turn_id = self.begin_compare_turn(conversation_history, compare_models, gen_params)
                 return jsonify({
                     'question': query_str,
                     'ttt': elapsed_time,
                     'asr': asr,
+                    'language': answer_language,
                     'rag_used': rag_used,
                     'rag_hits': rag_hits,
                     'compare': {
@@ -2611,6 +2810,7 @@ class AppContext:
                 'question': query_str,
                 'ttt': elapsed_time,
                 'asr': asr,
+                'language': answer_language,
                 'rag_used': rag_used,
                 'rag_hits': rag_hits,
             })
@@ -2743,9 +2943,9 @@ class AppContext:
                     engines = self.talk_ctrl.voice_engine()['engines']
                 except Exception:  # noqa: BLE001
                     engines = []
-            return jsonify(backend_mode.health_payload(
+            return jsonify({'instance': INSTANCE, **backend_mode.health_payload(
                 mode='backend-only' if self.backend_only else 'studio',
-                version=_studio_version(), status=status, engines=engines, error=error))
+                version=_studio_version(), status=status, engines=engines, error=error)})
 
         @self.app.route('/v1/audio/voices', methods=['GET'])
         @self.app.route('/audio/voices', methods=['GET'])
@@ -3642,6 +3842,11 @@ def run_ui(app_cfg, backend_only=False):
         os.environ.setdefault("SUPERTONIC_MODELS_ROOT", app_cfg.supertonic.models_root)
     if app_cfg.supertonic.venv and not os.environ.get("SUPERTONIC_PYTHON"):
         os.environ.setdefault("SUPERTONIC_VENV", app_cfg.supertonic.venv)
+    # Kokoro paths, with the same precedence.
+    if app_cfg.kokoro.models_root:
+        os.environ.setdefault("KOKORO_MODELS_ROOT", app_cfg.kokoro.models_root)
+    if app_cfg.kokoro.venv and not os.environ.get("KOKORO_PYTHON"):
+        os.environ.setdefault("KOKORO_VENV", app_cfg.kokoro.venv)
     genai_app = AppContext()
     genai_app.backend_only = bool(backend_only)
     # The environment overrides the persisted allowlist (app.web.cors_origins).

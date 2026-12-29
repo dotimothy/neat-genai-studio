@@ -1,0 +1,28 @@
+# Isolated venv for the Kokoro v1.0 (MLA) text-to-speech runtime (.venv-kokoro,
+# built by INSTALL_KOKORO=1 ./setup.sh). The pins are upstream's, from
+# florianvoss/kokoro-sima at the revision in ui/kokoro_sima/model_assets.json.
+# PyNeat itself comes from the installed Neat environment. setup.sh installs
+# with --ignore-requires-python because misaki 0.9.4 declares Python < 3.13;
+# upstream tested it on the DevKit's 3.13. mojimoji (Japanese) builds from
+# source and needs g++ and python3-dev. huggingface_hub supplies `hf`.
+numpy==2.2.4
+onnxruntime==1.21.1
+torch==2.8.0
+ml-dtypes==0.6.0
+spacy==3.8.18
+num2words>=0.5.6
+regex
+phonemizer-fork==3.3.2
+espeakng-loader==0.2.4
+cn2an==0.5.24
+jieba==0.42.1
+pypinyin==0.55.0
+ordered-set==4.1.0
+pyopenjtalk-plus==0.4.1.post10
+fugashi==1.5.2
+unidic-lite==1.0.8
+jaconv==0.5.0
+mojimoji==0.0.13
+en-core-web-sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
+misaki==0.9.4
+huggingface_hub==0.34.4

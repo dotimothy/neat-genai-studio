@@ -1,7 +1,7 @@
 """Length-prefixed stdin/stdout framing for the TTS worker clients.
 
-Both TTS clients — piper-tts (``pipertts.py``) and Supertonic
-(``supertonic_tts.py``) — drive a persistent worker subprocess over the same
+The TTS clients — piper-tts (``pipertts.py``), Supertonic
+(``supertonic_tts.py``) and Kokoro (``kokoro_tts.py``) — drive a persistent worker subprocess over the same
 wire protocol, so the framing lives here once:
 
 - a request is one JSON object followed by a newline, written to the worker's

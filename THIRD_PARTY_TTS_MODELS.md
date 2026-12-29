@@ -42,6 +42,24 @@ from Hugging Face at the pinned revisions above and both compiled models from
 the SiMa model zoo. The installer and runtime verify their shared checksum pins. Set
 `INSTALL_SUPERTONIC=0` to leave it out.
 
+## Kokoro v1.0 (optional MLA-accelerated engine)
+
+- Model and voices: `hexgrad/Kokoro-82M`, Apache License 2.0
+- Model source: <https://huggingface.co/hexgrad/Kokoro-82M>
+- Compiled models and runtime: `florianvoss/kokoro-sima`, Apache License 2.0
+  (<https://huggingface.co/florianvoss/kokoro-sima>), pinned to revision
+  `6730338c3e3eb1af2d0c0b70f66ec7809c308916`. The runtime is vendored under
+  `src/python/ui/kokoro_sima/` with upstream's `LICENSE` and `NOTICE`; each file
+  lists its local changes. File checksums are in `model_assets.json` there.
+- Attribution: hexgrad (Kokoro, including its StyleTTS2 and iSTFTNet
+  components); the author of the Modalix port
+- Separate software installed into `.venv-kokoro`: Misaki (Apache 2.0) for text
+  processing, and `phonemizer-fork` with eSpeak NG, which are GPL-3.0. They are
+  not part of this repository.
+
+Kokoro is not part of `voice_catalog.json` and is never installed by default:
+`INSTALL_KOKORO=1 ./setup.sh` downloads and verifies it.
+
 ## Piper Plus CSS10 (default multilingual/Japanese voice)
 
 - Model: `ayousanz/piper-plus-css10-ja-6lang`

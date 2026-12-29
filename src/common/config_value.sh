@@ -77,6 +77,11 @@ supertonic_config_value() {
   esac
   yaml_lookup "$1" "$(_studio_path "$1" "tts.supertonic.$2")" scalar
 }
+# kokoro_config_value <config.yaml> <models_root|venv>   -> app.tts.kokoro.<key>
+kokoro_config_value() {
+  studio_config_query "$1" "kokoro.$2" && return 0
+  yaml_lookup "$1" "$(_studio_path "$1" "tts.kokoro.$2")" scalar
+}
 # web_config_scalar <config.yaml> <key>         -> app.web.<key>
 web_config_scalar() {
   studio_config_query "$1" "web.$2" && return 0

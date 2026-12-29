@@ -25,6 +25,13 @@ let audioTracks = [];
 let recordedChunks = [];
 
 const socket = io('/');
+
+// Tell the agent view (static/persona/stage.js) what the conversation is doing.
+// Nobody has to be listening: the chat does not depend on it.
+function announce(type, detail = {}) {
+  window.dispatchEvent(new CustomEvent('studio:' + type, { detail }));
+}
+
 const audioQueue = [];
 let isPlaying = false;
 let currentAudioContext = null;
@@ -54,10 +61,11 @@ let currentSystemPrompt = '';
 let systemPromptRequestInFlight = false;
 // Preferred TTS engine (defaults to piper-tts, matching the backend). Drives
 // which voice-selection setting is shown (rhasspy voice vs piper-plus voice vs
-// Supertonic speaker). The server reports the real current engine on load.
+// Supertonic speaker vs Kokoro voice). The server reports the real current engine on load.
 let _currentTtsEngine = 'piper-tts';
 let _ppVoicesAvailable = false;
 let _stVoicesAvailable = false;
+let _kkVoicesAvailable = false;
 // Used for TTS routing while the transcription selector remains on Auto-detect.
 // English is the safe default for typed prompts before the first recording.
 let _detectedSpeechLanguage = 'en';
@@ -188,17 +196,13 @@ function updateSelectedModelVisionState() {
   applyMaxTokensRange();
 
   if (!supportsVision) {
-    if (mediaStream) {
-      mediaStream.getVideoTracks().forEach(track => {
-        track.stop();
-        mediaStream.removeTrack(track);
-      });
-    }
+    stopCamera();
     if (activeModel && (!mediaStream || mediaStream.getAudioTracks().length === 0)) {
       startAudioOnly();
     }
-  } else if (!mediaStream || mediaStream.getVideoTracks().length === 0) {
-    startCamera();
+  } else if (!cameraIsOn()) {
+    if (cameraWanted()) startCamera();
+    else if (activeModel && (!mediaStream || mediaStream.getAudioTracks().length === 0)) startAudioOnly();
   }
 }
 
@@ -232,6 +236,90 @@ function getVisionImageSize() {
   return null;
 }
 
+// ---- The camera switch in the composer ----
+// While the camera runs, every question carries what it sees. The choice is
+// remembered; until there is one, the chat view starts the camera with a vision
+// model (its rail shows the feed) and the agent view leaves it off.
+const CAMERA_KEY = 'studioCamera';
+const cameraToggleButton = document.getElementById('cameraToggleButton');
+let cameraBorrowed = false;   // started by Settings, Vision or a photo, not by the switch
+
+function cameraIsOn() {
+  return !!mediaStream && mediaStream.getVideoTracks().some(t => t.readyState === 'live');
+}
+
+function cameraWanted() {
+  const saved = localStorage.getItem(CAMERA_KEY);
+  return saved ? saved === 'on' : !document.body.classList.contains('agent-view');
+}
+
+function updateCameraButton() {
+  if (!cameraToggleButton) return;
+  const on = cameraIsOn();
+  const include = document.getElementById('toggleImagePrompt');
+  const included = !include || include.checked;
+  cameraToggleButton.classList.toggle('is-on', on);
+  cameraToggleButton.setAttribute('aria-pressed', String(on));
+  // Turning a running camera off has to work in every state.
+  cameraToggleButton.disabled = !!cameraStartPromise || (!on && (!modelReady() || isLlmOnlyMode() || !included));
+  cameraToggleButton.title = on ? 'Turn Camera Off'
+    : isLlmOnlyMode() ? 'Camera Needs a Vision Model'
+      : !included ? 'Turn On "Include Image in the Prompt" in Settings to Use the Camera'
+        : 'Turn Camera On: Each Question Includes What It Sees';
+  cameraToggleButton.setAttribute('aria-label', on ? 'Turn Camera Off' : 'Turn Camera On');
+}
+
+function stopCamera() {
+  if (!cameraIsOn() && !cameraPreview.srcObject) return;
+  if (mediaStream) {
+    mediaStream.getVideoTracks().forEach(track => { track.stop(); mediaStream.removeTrack(track); });
+  }
+  cameraPreview.srcObject = null;   // also drops the last frame, so it is not sent
+  setCameraStatus('Camera Off');
+  updateCameraButton();
+  announce('camera', { stream: null });
+}
+
+async function setCameraOn(on) {
+  localStorage.setItem(CAMERA_KEY, on ? 'on' : 'off');
+  cameraBorrowed = false;
+  if (!on) { stopCamera(); return false; }
+  clearUploadedImage();   // an uploaded picture would be sent instead of the camera's
+  const started = cameraIsOn() || await startCamera();
+  if (!started) localStorage.setItem(CAMERA_KEY, 'off');   // do not keep asking
+  return started;
+}
+
+/** Give back a camera that was only started for one purpose. */
+async function returnCamera() {
+  if (!cameraBorrowed) return;
+  cameraBorrowed = false;
+  if (cameraStartPromise) await cameraStartPromise;
+  if (!cameraWanted()) stopCamera();
+}
+
+function borrowCamera() {
+  cameraBorrowed = true;
+  return startCamera();
+}
+
+/** Resolves once the preview holds a picture (false when none comes). */
+function cameraFrame() {
+  if (cameraPreview.videoWidth > 0) return Promise.resolve(true);
+  return new Promise(resolve => {
+    const done = () => { clearTimeout(timer); resolve(cameraPreview.videoWidth > 0); };
+    const timer = setTimeout(done, 4000);
+    cameraPreview.addEventListener('loadeddata', done, { once: true });
+  });
+}
+
+function imageIsUploaded() {
+  const uploaded = document.getElementById('imageOverlay');
+  return !!uploaded && uploaded.style.display === 'block';
+}
+
+if (cameraToggleButton) cameraToggleButton.addEventListener('click', () => setCameraOn(!cameraIsOn()));
+
 // Access the local camera and microphone feed
 async function startCamera() {
   if (cameraStartPromise) {
@@ -239,10 +327,12 @@ async function startCamera() {
   }
 
   cameraStartPromise = startCameraInternal();
+  updateCameraButton();
   try {
     return await cameraStartPromise;
   } finally {
     cameraStartPromise = null;
+    updateCameraButton();
   }
 }
 
@@ -251,20 +341,29 @@ async function startCameraInternal() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       throw new Error('Browser camera access requires HTTPS and media-device support');
     }
+    if (audioStartPromise) await audioStartPromise;
     const previousStream = mediaStream;
-    const nextStream = await navigator.mediaDevices.getUserMedia({
-      video: buildVideoConstraint(),
-      audio: buildAudioConstraint()
+    // A microphone that is already open stays open: it may be recording.
+    const microphone = previousStream ? previousStream.getAudioTracks().filter(t => t.readyState === 'live') : [];
+    const video = buildVideoConstraint();
+    const nextStream = await navigator.mediaDevices.getUserMedia(
+      microphone.length ? { video } : { video, audio: buildAudioConstraint() }
+    ).catch(error => {
+      if (microphone.length || error.name !== 'NotFoundError') throw error;
+      return navigator.mediaDevices.getUserMedia({ video });   // a camera without a microphone
     });
-    if (previousStream && previousStream !== nextStream) {
-      previousStream.getTracks().forEach(track => track.stop());
+    if (previousStream) {
+      previousStream.getTracks().forEach(track => { if (!microphone.includes(track)) track.stop(); });
     }
+    microphone.forEach(track => nextStream.addTrack(track));
     mediaStream = nextStream;
 
     cameraPreview.srcObject = mediaStream;
     audioTracks = mediaStream.getAudioTracks();
-    toggleMicrophone(true);
+    if (!microphone.length) toggleMicrophone(true);
     setCameraStatus('Live Camera');
+    mediaStream.getVideoTracks().forEach(track => track.addEventListener('ended', stopCamera));   // unplugged
+    announce('camera', { stream: mediaStream });
 
     // Set up dynamic camera container sizing
     setupCameraContainer();
@@ -274,15 +373,16 @@ async function startCameraInternal() {
   } catch (error) {
     console.error('Error accessing media devices.', error);
     setCameraStatus(cameraAccessErrorMessage(error), true);
+    announce('camera', { stream: null, error: cameraAccessErrorMessage(error) });
     return false;
   }
 }
 
 function cameraAccessErrorMessage(error) {
-  if (error && error.name === 'NotAllowedError') return 'Camera blocked — allow access';
-  if (error && error.name === 'NotFoundError') return 'No browser camera found';
-  if (error && error.name === 'NotReadableError') return 'Camera unavailable or busy';
-  return 'Camera unavailable — check HTTPS';
+  if (error && error.name === 'NotAllowedError') return 'Camera Blocked — Allow Access';
+  if (error && error.name === 'NotFoundError') return 'No Browser Camera Found';
+  if (error && error.name === 'NotReadableError') return 'Camera Unavailable or Busy';
+  return 'Camera Unavailable — Check HTTPS';
 }
 
 function setCameraStatus(message, isError = false) {
@@ -293,7 +393,13 @@ function setCameraStatus(message, isError = false) {
   badge.title = isError ? message : '';
 }
 
-async function startAudioOnly() {
+let audioStartPromise = null;
+function startAudioOnly() {
+  if (!audioStartPromise) audioStartPromise = startAudioOnlyInternal().finally(() => { audioStartPromise = null; });
+  return audioStartPromise;
+}
+
+async function startAudioOnlyInternal() {
   try {
     // Only request audio access, no video
     mediaStream = await navigator.mediaDevices.getUserMedia({
@@ -373,10 +479,11 @@ function populateDeviceSelect(id, devices, selectedId, kind) {
 }
 
 async function restartCapture() {
+  const hadCamera = cameraIsOn();
   try { if (mediaStream) mediaStream.getTracks().forEach(t => t.stop()); } catch (e) { /* ignore */ }
   mediaStream = null;
   cameraStartPromise = null;
-  if (isLlmOnlyMode()) { await startAudioOnly(); }
+  if (isLlmOnlyMode() || !hadCamera) { await startAudioOnly(); }
   else { await startCamera(); }
 }
 
@@ -429,7 +536,7 @@ function startSettingsCameraPreview() {
     // For a vision-capable session, turn the camera on so the preview is live.
     if (!isLlmOnlyMode()) {
       try {
-        startCamera().then(started => {
+        borrowCamera().then(started => {
           if (started) startSettingsCameraPreview();
           else if (off) off.textContent = 'Camera unavailable — check browser permissions';
         }).catch(() => { if (off) off.textContent = 'Camera unavailable — check browser permissions'; });
@@ -440,6 +547,7 @@ function startSettingsCameraPreview() {
 function stopSettingsCameraPreview() {
   const v = document.getElementById('settingsCameraPreview');
   if (v) v.srcObject = null;
+  returnCamera();
 }
 
 let _micTest = null;
@@ -503,6 +611,15 @@ function closeSettings() {
   if (modal) modal.style.display = 'none';
   stopSettingsCameraPreview();
   stopMicTest();
+}
+// In the agent view the persona forms as a model loads and comes apart as it
+// unloads: get Settings out of the way so that can be seen. True if it was open.
+function revealPersona() {
+  const modal = document.getElementById('settingsModal');
+  if (!document.body.classList.contains('agent-view') || _loadMirror.active
+      || !modal || modal.style.display !== 'flex') return false;
+  closeSettings();
+  return true;
 }
 function initSettingsModal() {
   const modal = document.getElementById('settingsModal');
@@ -574,7 +691,9 @@ function initRailResizer() {
   // Restore saved layout.
   const savedW = parseInt(localStorage.getItem('studioRailWidth'), 10);
   if (Number.isFinite(savedW)) applyWidth(savedW, false);
-  if (localStorage.getItem('studioRailCollapsed') === '1') setCollapsed(true, false);
+  // The agent view needs the width, so there the rail starts closed.
+  const savedCollapsed = localStorage.getItem('studioRailCollapsed');
+  if (savedCollapsed === '1' || (savedCollapsed === null && document.body.classList.contains('agent-view'))) setCollapsed(true, false);
 
   let dragging = false;
   const move = (e) => {
@@ -749,8 +868,19 @@ function clearCapturedImage() {
 
 // Microphone functionality now handled by recordButton above
 
+/** Ask about one picture; a camera that is off runs only for the shot. */
+async function takePhoto() {
+  if (!imageIsUploaded()) {
+    if (!cameraIsOn() && !await borrowCamera()) { cameraBorrowed = false; return; }
+    if (!await cameraFrame()) { returnCamera(); return; }
+  }
+  captureAndAnimateSnap();
+  returnCamera();
+}
+
 // New event handlers for dashboard buttons
 sendButton.addEventListener('click', () => {
+  if (sendIsStop()) { abortResponse(); return; }
   sendTextMessage();
 });
 
@@ -761,7 +891,7 @@ recordButton.addEventListener('click', () => {
 
 snapChatButton.addEventListener('click', () => {
   if (isLlmOnlyMode()) return; // Disabled in LLM-only mode
-  captureAndAnimateSnap();
+  takePhoto();
 });
 
 uploadButton.addEventListener('click', () => {
@@ -825,12 +955,12 @@ window.onload = function () {
     // Disable vision-related buttons in new UI
     if (snapChatButton) {
       snapChatButton.disabled = true;
-      snapChatButton.title = 'Vision features disabled - LLM-only mode';
+      snapChatButton.title = 'Vision Features Need a Vision Model';
     }
 
     if (uploadButton) {
       uploadButton.disabled = true;
-      uploadButton.title = 'Vision features disabled - LLM-only mode';
+      uploadButton.title = 'Vision Features Need a Vision Model';
     }
 
   }
@@ -868,6 +998,7 @@ window.onload = function () {
   initSolutions();
   initPlayground();
   initShutdownButton();
+  initRestart();
   initRagInspect();
   initVersionModal();
   hideRagControlsIfDisabled();
@@ -1055,8 +1186,9 @@ function startRecording() {
       console.error('MediaRecorder encountered an error:', event.error);
     };
 
-    mediaRecorder.onstop = saveRecording;
+    mediaRecorder.onstop = () => { announce('recording', { on: false }); saveRecording(); };
     mediaRecorder.start();
+    announce('recording', { on: true, stream: audioStream });
     console.log('Recording started with MIME type:', mimeType);
   } catch (error) {
     console.error('Failed to start recording:', error.message);
@@ -1070,6 +1202,14 @@ function stopRecording() {
     mediaRecorder.stop();
     console.log('Recording stopped...');
   }
+}
+
+/** Drop what was recorded; `restart` begins a fresh clip at once. */
+function discardRecording(restart = false) {
+  if (!mediaRecorder || mediaRecorder.state === 'inactive') return;
+  mediaRecorder.onstop = () => { announce('recording', { on: false }); if (restart) startRecording(); };
+  if (restart) stopRecording();
+  else { isMicrophoneMuted = true; toggleMicrophone(true); }
 }
 
 function saveRecording() {
@@ -1242,6 +1382,7 @@ function sendTextMessage() {
 
   // Clear input first
   messageInput.value = '';
+  labelSendButton();
 
   // Check if image should be included
   const includeImageCheckbox = document.getElementById('toggleImagePrompt');
@@ -1260,11 +1401,15 @@ function sendTextMessage() {
 
 // A suggested-prompt chip: fill the input and submit right away when a model is
 // loaded; otherwise just place it in the (locked) input.
-function useSuggestion(el) {
+async function useSuggestion(el) {
   const input = document.getElementById('messageInput');
   if (!input || !el) return;
   input.value = el.getAttribute('data-q') || '';
   if (modelReady()) {
+    if (el.hasAttribute('data-camera') && !isLlmOnlyMode() && !imageIsUploaded()) {
+      // The question stays in the box if there is no camera to answer it with.
+      if (!(cameraIsOn() || await setCameraOn(true)) || !await cameraFrame()) return;
+    }
     sendTextMessage();
   } else {
     input.focus();
@@ -1344,6 +1489,7 @@ function newChat() {
 
   // Hide abort button if visible
   hideAbortButton();
+  announce('newchat');
 }
 
 // Export the current conversation to a downloaded .log file — fully client-side.
@@ -1436,6 +1582,7 @@ function abortResponse() {
   // subsequent sends. Otherwise a fast second request can start before this
   // stop finishes, and the late stop then clears the new response's TTS queue.
   stopAudio();
+  announce('end', { stopped: true });
   enqueueRequest(() => stop(false));
 
   // Remove speaking indicator from current assistant message
@@ -1464,12 +1611,42 @@ function showAbortButton() {
   if (abortButton) {
     abortButton.style.display = 'flex';
   }
+  markResponding(true);
+}
+
+// While a reply is written or spoken, the empty message box's Send button is a
+// Stop button too, and so is Escape. Typing turns it back into Send.
+let responding = false;
+function markResponding(on) {
+  responding = on;
+  document.body.classList.toggle('responding', on);
+  labelSendButton();
+}
+const sendIsStop = () => responding && !messageInput.value.trim();
+function labelSendButton() {
+  sendButton.title = sendIsStop() ? 'Stop Response (Esc)' : 'Send';
+  sendButton.setAttribute('aria-label', sendButton.title);
+}
+messageInput.addEventListener('input', labelSendButton);
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || !responding) return;
+  // Escape closes an open dialog or menu first.
+  const open = [...document.querySelectorAll('[id$="Modal"], [role="menu"], [role="listbox"]')]
+    .some(el => !el.hidden && getComputedStyle(el).display !== 'none' && el.getClientRects().length);
+  if (!open) abortResponse();
+}, true);
+
+/** The reply has ended and nothing is left to play: there is nothing to stop. */
+function hideStopWhenQuiet() {
+  const browserVoice = window.speechSynthesis && (speechSynthesis.speaking || speechSynthesis.pending);
+  if (receivedEndSignal && !activeGeneration && !audioQueue.length && !scheduledSources.length && !browserVoice) hideAbortButton();
 }
 
 function hideAbortButton() {
   if (abortButton) {
     abortButton.style.display = 'none';
   }
+  markResponding(false);
 }
 
 // Show settings rows that are hidden by default
@@ -1513,11 +1690,32 @@ function initializeUtteranceSpeedControl() {
   updateUtteranceSpeedValue();
   speedRange.addEventListener('input', updateUtteranceSpeedValue);
 }
+// The picture of the question on its way, as people know it: without the black
+// bars that fit it to the model's input.
+let turnPicture = '';
+function shownPicture() {
+  if (imageIsUploaded()) return document.getElementById('imageOverlay').src;
+  const frame = document.createElement('canvas');
+  frame.width = cameraPreview.videoWidth; frame.height = cameraPreview.videoHeight;
+  if (!frame.width) return '';
+  frame.getContext('2d').drawImage(cameraPreview, 0, 0);
+  return frame.toDataURL('image/jpeg', .9);
+}
+
 function captureAndAnimateSnap(textchat = null) {
   const includeImageCheckbox = document.getElementById('toggleImagePrompt');
 
+  // Image mode with nothing to show (no upload, no running camera): a question
+  // goes out as text instead of carrying a blank frame.
+  const hasFrame = imageIsUploaded() || cameraPreview.videoWidth > 0;
+  const textOnly = !hasFrame && (!!textchat || !!audioBlob);
+  if (textOnly) {
+    snapAnimation.removeAttribute('src');
+    lastCapturedImageDataUrl = null;
+  }
+
   // 1. Handle cases where no image is needed (early exit)
-  if (isLlmOnlyMode() || !includeImageCheckbox.checked) {
+  if (isLlmOnlyMode() || !includeImageCheckbox.checked || textOnly) {
     // Clear previous messages if in single-shot mode (BEFORE adding new message)
     clearIfSingleShotMode();
     if (textchat) {
@@ -1630,6 +1828,7 @@ function captureAndAnimateSnap(textchat = null) {
   }
 
   lastCapturedImageDataUrl = canvas.toDataURL('image/png');
+  turnPicture = shownPicture();
 
   snapAnimation.src = lastCapturedImageDataUrl;
 
@@ -1662,11 +1861,15 @@ async function startProcessingInternal(resultMessage, textchat = null, waitForTr
   document.getElementById('firstTokenTime').textContent = '...';
   document.getElementById('tpsValue').textContent = '...';
   document.getElementById('rtfValue').textContent = '...';
-  document.getElementById('transcribeTime').textContent = '...';
+  liveRate = { first: 0, count: 0, shown: 0, measured: false };
+  // A typed question has nothing to transcribe, and a silent reply no audio.
+  const spoken = isTtsEnabled() && !compareTargets().length;
+  document.getElementById('transcribeTime').textContent = waitForTranscription ? '...' : '—';
   document.getElementById('asrLanguage').textContent = '—';
   document.getElementById('asrNoSpeech').textContent = '—';
   document.getElementById('asrLogprob').textContent = '—';
-  document.getElementById('firstAudioTime').textContent = '...';
+  document.getElementById('firstAudioTime').textContent = spoken ? '...' : '—';
+  if (!spoken) document.getElementById('rtfValue').textContent = '—';
 
   // Reset First Audio timing
   userInputStartTime = Date.now();
@@ -1708,6 +1911,8 @@ async function startProcessingInternal(resultMessage, textchat = null, waitForTr
   const compareModels = compareTargets();
   if (compareModels.length) formData.append('compareModels', JSON.stringify(compareModels));
   retireComparePicks();
+  // Who is on stage in the agent view: it brings its own voice and manner.
+  if (document.body.classList.contains('agent-view')) formData.append('character', document.getElementById('agentStage')?.dataset.character || '');
   formData.append('enableTts', compareModels.length ? false : isTtsEnabled());
   formData.append('maxTokens', getMaxTokens());
   formData.append('noThink', !getThinkingEnabled());   // disable reasoning when the toggle is off
@@ -1723,11 +1928,13 @@ async function startProcessingInternal(resultMessage, textchat = null, waitForTr
       const data = await response.json();
       if (response.status === 409 && data && data.code === 'model-not-loaded') {
         handleModelNotLoaded(data);
+        announce('fail', { message: 'The Model Is No Longer Loaded' });
         return;
       }
       if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
       updateAsrMetrics(data.asr);
       displayResult(data.question || resultMessage, 'static/sample_audio.wav', data.ttt);
+      if (!data.ignored) adoptLanguage(data.language);
       if (data.ignored) {
         activeGeneration = false;
         receivedEndSignal = true;
@@ -1737,8 +1944,10 @@ async function startProcessingInternal(resultMessage, textchat = null, waitForTr
         const message = data.message || 'No speech detected. Please try again.';
         if (typeof isVisionOpen === 'function' && isVisionOpen()) setVisionAskHint(message);
         addChatMessage(message, false, false);
+        announce('fail', { message: 'No Clear Speech' });
         return;
       }
+      announce('recall', { used: !!data.rag_used, hits: data.rag_hits || 0 });
       const ragStatus = document.getElementById("ragStatus");
       if (isRagEnabled() && ragStatus) {
         ragStatus.textContent = data.rag_used
@@ -1751,11 +1960,24 @@ async function startProcessingInternal(resultMessage, textchat = null, waitForTr
     } catch (error) {
       activeGeneration = false;
       console.error('Error uploading files:', error);
+      announce('fail', { message: error.message });
       displayResult('Error processing request', 'static/sample_audio.wav');
     }
   };
 
   const includeImageCheckbox = document.getElementById('toggleImagePrompt');
+  // Side-by-side answers are written, not spoken, and have their own display.
+  const withImage = !!(includeImageCheckbox && includeImageCheckbox.checked && snapAnimation.src);
+  if (!compareModels.length) {
+    announce('turn', {
+      voice: waitForTranscription,
+      image: withImage,
+      picture: withImage ? turnPicture || lastCapturedImageDataUrl || '' : '',
+      recall: !!(isRagEnabled() && searchRag && searchRag.checked),
+      model: _lastRequestModel,
+    });
+  }
+  turnPicture = '';
   const languageSelect = document.getElementById('languageSelect');
   const selectedLanguage = languageSelect ? languageSelect.value : 'en';
 
@@ -1771,6 +1993,7 @@ async function startProcessingInternal(resultMessage, textchat = null, waitForTr
     } catch (error) {
       activeGeneration = false;
       console.error('Error preparing image blob:', error);
+      announce('fail', { message: 'The Image Could Not Be Read' });
       displayResult('Error preparing image', 'static/sample_audio.wav');
     }
   } else {
@@ -1780,6 +2003,7 @@ async function startProcessingInternal(resultMessage, textchat = null, waitForTr
 
 // Brutally clean up all global audio handles
 function stopAudio() {
+  announce('silence');
   audioEpoch++;                       // invalidate every in-flight / queued audio task
   shouldPlayAudio = false;
   // A late text 'update' must not flip audio back on for the aborted turn.
@@ -1944,9 +2168,17 @@ function speakBrowserTts(text, lang) {
     }
     const container = (typeof ttsAnswerContainer === 'function') ? ttsAnswerContainer() : null;
     if (container) setTtsHighlight(container, text);
+    announce('utterance', { text, phase: 'start' });
   };
-  u.onend = () => { if (myEpoch === audioEpoch) clearTtsHighlight(); };
-  u.onerror = () => { if (myEpoch === audioEpoch) clearTtsHighlight(); };
+  u.onboundary = (e) => { if (myEpoch === audioEpoch) announce('utterance', { phase: 'word', at: e.charIndex }); };
+  const finished = () => {
+    if (myEpoch !== audioEpoch) return;
+    clearTtsHighlight();
+    announce('utterance', { phase: 'end' });
+    setTimeout(hideStopWhenQuiet, 300);
+  };
+  u.onend = finished;
+  u.onerror = finished;
   try { window.speechSynthesis.speak(u); } catch (e) { console.warn('speechSynthesis.speak failed', e); }
 }
 
@@ -2011,7 +2243,7 @@ function _findTextRange(container, needle, fromNorm) {
 function displayResult(text, audioSrc, ttt = 0) {
   // Only update metrics - text display is now handled by WebSocket events
   // The assistant message should already exist from startProcessing()
-  document.getElementById('transcribeTime').textContent = ttt + 's';
+  document.getElementById('transcribeTime').textContent = ttt > 0 ? ttt + 's' : '—';
 
   // Note: text parameter (data.question) is ignored since it's just echoing user input
   // Actual LLM response comes through handleTextUpdate() via WebSocket
@@ -2096,7 +2328,7 @@ function initAttachToggle() {
     btn.setAttribute('aria-expanded', open ? 'true' : 'false');
   });
   // Collapse again once either action is chosen.
-  ['snapChatButton', 'uploadButton'].forEach(id => {
+  ['cameraToggleButton', 'snapChatButton', 'uploadButton'].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.addEventListener('click', () => {
       container.classList.remove('attach-open');
@@ -2140,7 +2372,7 @@ function isVisionModalOpen() {
 // drop can't sneak an image past the model/vision gating.
 function imageDropBlockedReason() {
   if (isVisionModalOpen()) return null;   // the Vision view accepts images freely
-  if (isLlmOnlyMode()) return 'Vision features disabled - LLM-only mode';
+  if (isLlmOnlyMode()) return 'Vision Features Need a Vision Model';
   if (uploadButton && uploadButton.disabled) {
     return uploadButton.title || 'Image upload is currently disabled.';
   }
@@ -2252,7 +2484,8 @@ socket.on('audio_chunk', (data) => {
 
   console.log('Received text & audio :', text);
 
-  if (data.tps != null) { const t = document.getElementById('tpsValue'); if (t) t.textContent = data.tps; }
+  // The rate of one sentence jumps about; the running count here is steadier.
+  if (data.tps != null && liveRate.count < 5 && !liveRate.measured) { const t = document.getElementById('tpsValue'); if (t) t.textContent = data.tps; }
   if (data.rtf != null) { const r = document.getElementById('rtfValue'); if (r) r.textContent = data.rtf; }
   if (data.engine) updateTtsEngineIndicator(data.engine, data.voice);
 
@@ -2267,6 +2500,7 @@ socket.on('audio_chunk', (data) => {
   // uttered when this chunk actually starts playing.
   // Don't override shouldPlayAudio - respect abort state
   audioQueue.push({ audio: audioData, text: text || '' });
+  announce('voice');
   processAudioQueue();
 });
 
@@ -2275,15 +2509,27 @@ socket.on('system_audio', (data) => {
   const audioData = data.audio;
   if (!audioData) return;
   // Play system audio immediately, bypassing panel3 checks
-  processSystemAudioOnce(audioData);
+  processSystemAudioOnce(audioData, data.text || '');
 });
 
 // Handle standalone 'tps' event
 socket.on('tps', (data) => {
   if (data !== undefined) {
+    liveRate.measured = true;
     document.getElementById('tpsValue').textContent = data.toFixed(2);
   }
 });
+
+// Tokens/s while the reply is being written: counted here from the arriving
+// tokens until the server reports its own measurement.
+let liveRate = { first: 0, count: 0, shown: 0, measured: false };
+function updateLiveRate() {
+  const now = performance.now();
+  if (!liveRate.count++) { liveRate.first = now; return; }
+  if (liveRate.measured || liveRate.count < 5 || now - liveRate.shown < 200) return;
+  liveRate.shown = now;
+  document.getElementById('tpsValue').textContent = ((liveRate.count - 1) / ((now - liveRate.first) / 1000)).toFixed(2);
+}
 
 function handleTextUpdate(data) {
   if (data && data.results) {
@@ -2291,6 +2537,7 @@ function handleTextUpdate(data) {
     if (!cleanText) return;
 
     currentGenTokens++;   // one content delta ≈ one generated token
+    updateLiveRate();
 
     if (pendingNewGenerationAudio) {
       shouldPlayAudio = true;
@@ -2369,6 +2616,8 @@ function handleTextUpdate(data) {
     }
     setMarkdownThrottled(answerEl, parts.answer);
 
+    announce('token', { thinking: parts.present && !parts.closed });
+
     // Live output-token counter (thinking is counted in the block above).
     setMessageTokens(msg, msg._outTokens || 0);
 
@@ -2414,9 +2663,15 @@ function updateAsrMetrics(metadata) {
   // and that guess is arbitrary — adopting it (e.g. 'nn') would make every
   // following typed prompt ask for a voice no engine has, silencing replies.
   if (metadata.language_detected && metadata.language && !metadata.ignored) {
-    _detectedSpeechLanguage = metadata.tts_language || metadata.language;
-    updateVoiceEngineForLanguage();
+    adoptLanguage(metadata.tts_language || metadata.language);
   }
+}
+
+/** The language the conversation is in now: typed and spoken questions both set it. */
+function adoptLanguage(language) {
+  if (!language || language === _detectedSpeechLanguage) return;
+  _detectedSpeechLanguage = language;
+  updateVoiceEngineForLanguage();
 }
 
 function displayTranscribedQuery(payload) {
@@ -2425,6 +2680,7 @@ function displayTranscribedQuery(payload) {
   if (!text) return;
 
   updateAsrMetrics(metadata);
+  announce('heard', { text });
 
   // Display transcribed text as a user message in the chat interface
   // Check if image should be included with transcribed audio
@@ -2457,6 +2713,7 @@ function handleTranscriptionTimeUpdate(data) {
 
 socket.on('update', handleTextUpdate);
 socket.on('generation_error', (data) => {
+  announce('fail', { message: 'The Reply Failed' });
   const assistantMessages = chatMessages.querySelectorAll('.message.assistant');
   const currentAssistantMessage = assistantMessages[assistantMessages.length - 1];
   if (currentAssistantMessage) {
@@ -2485,6 +2742,7 @@ socket.on('end', (data) => {
   receivedEndSignal = true;
   activeGeneration = false;
   pendingNewGenerationAudio = false;
+  announce('end');
 
   // Remove speaking indicator from current assistant message
   const assistantMessages = chatMessages.querySelectorAll('.message.assistant');
@@ -2546,6 +2804,8 @@ socket.on('end', (data) => {
 
   // Don't hide abort button here - keep it visible during audio playback
   // hideAbortButton(); // Moved to audio completion
+  // A silent reply has no audio to wait for; otherwise allow the last chunk to decode.
+  setTimeout(hideStopWhenQuiet, isTtsEnabled() ? 1500 : 0);
 });
 
 // Append/update a small footer on an assistant message with the token count
@@ -2560,14 +2820,14 @@ function setMessageTokens(messageEl, count) {
   }
   const tpsEl = document.getElementById('tpsValue');
   const tps = tpsEl ? parseFloat(tpsEl.textContent) : NaN;
-  const rate = Number.isFinite(tps) && tps > 0 ? ` · ${tps.toFixed(1)} tok/s` : '';
+  const rate = Number.isFinite(tps) && tps > 0 ? ` · ${tps.toFixed(1)} Tok/s` : '';
   // With several models loaded, say which one wrote this reply. Kept on the
   // element so a later switch does not relabel an earlier answer.
   if (!meta.dataset.model && _lastRequestModel && loadedChatModels().length > 1) {
     meta.dataset.model = _lastRequestModel;
   }
   const tag = meta.dataset.model ? ` · ${meta.dataset.model}` : '';
-  meta.textContent = `${count} token${count === 1 ? '' : 's'}${rate}${tag}`;
+  meta.textContent = `${count} Token${count === 1 ? '' : 's'}${rate}${tag}`;
 }
 socket.on('ttfs', handleTtfsUpdate);
 socket.on('transcription-time', handleTranscriptionTimeUpdate);
@@ -2644,6 +2904,8 @@ async function processAudioQueue() {
     const startAt = Math.max(currentAudioContext.currentTime, nextStartTime);
     source.start(startAt);
     nextStartTime = startAt + audioBuffer.duration;
+    // The persona's lips follow these samples on the same clock.
+    announce('speech', { buffer: audioBuffer, at: startAt, context: currentAudioContext, text: chunkText });
 
     // Highlight when this scheduled chunk actually starts, not while an earlier
     // sentence is still playing.
@@ -2707,7 +2969,7 @@ async function ensureAudioContext() {
   }
 }
 
-async function processSystemAudioOnce(data) {
+async function processSystemAudioOnce(data, text = '') {
   try {
     const blob = new Blob([data], { type: 'audio/wav' });
     const arrayBuffer = await blob.arrayBuffer();
@@ -2722,6 +2984,7 @@ async function processSystemAudioOnce(data) {
     const startAt = Math.max(currentAudioContext.currentTime, nextStartTime);
     source.start(startAt);
     nextStartTime = startAt + audioBuffer.duration;
+    announce('speech', { buffer: audioBuffer, at: startAt, context: currentAudioContext, text });
     source.onended = () => {
       scheduledSources = scheduledSources.filter(s => s !== source);
       try { source.disconnect(); } catch (e) { /* already disconnected by stopAudio */ }
@@ -2746,13 +3009,14 @@ function setVoiceRowVisible(visible) {
   if (voiceRow) {
     // Keep the allowlisted server voice catalog reachable while Browser is
     // active so a language omitted during setup can be installed from the UI.
-    const show = visible && _currentTtsEngine !== 'piper-plus' && _currentTtsEngine !== 'supertonic';
+    const show = visible && !['piper-plus', 'supertonic', 'kokoro'].includes(_currentTtsEngine);
     voiceRow.style.display = show ? 'block' : 'none';
   }
 }
 
 // Show only the voice-selection setting relevant to the active engine:
-// supertonic -> its speaker picker; piper-plus -> its voice picker;
+// supertonic -> its speaker picker; kokoro -> its voices for the language;
+// piper-plus -> its voice picker;
 // piper-tts -> the rhasspy voice picker; browser -> the device-voice picker.
 function applyEngineVoiceVisibility() {
   const ppRow = document.getElementById('piperPlusVoiceRow');
@@ -2762,6 +3026,10 @@ function applyEngineVoiceVisibility() {
   const stRow = document.getElementById('supertonicVoiceRow');
   if (stRow) {
     stRow.style.display = (_currentTtsEngine === 'supertonic' && _stVoicesAvailable) ? '' : 'none';
+  }
+  const kkRow = document.getElementById('kokoroVoiceRow');
+  if (kkRow) {
+    kkRow.style.display = (_currentTtsEngine === 'kokoro' && _kkVoicesAvailable) ? '' : 'none';
   }
   const brRow = document.getElementById('browserVoiceRow');
   if (brRow) {
@@ -3183,7 +3451,49 @@ async function initSupertonicVoices() {
   };
 }
 
-// ---- Voice engine picker (supertonic / piper-plus / rhasspy piper-tts) -----
+// ---- Kokoro voice picker ---------------------------------------------------
+// A Kokoro voice speaks one language, so this lists the selected language's
+// voices and is refilled whenever the language changes.
+async function initKokoroVoices(lang) {
+  const sel = document.getElementById('kokoroVoiceSelect');
+  if (!sel) return;
+  let data = {};
+  try {
+    data = await (await fetch('/kokoro/voices?lang=' + encodeURIComponent(lang))).json();
+  } catch (e) { /* the row stays hidden */ }
+  if (lang !== getSelectedVoiceLanguage()) return;   // the language changed meanwhile
+  const voices = data.voices || [];
+  _kkVoicesAvailable = voices.length > 0;
+  sel.innerHTML = '';
+  voices.forEach(v => {
+    const o = document.createElement('option');
+    o.value = v.key;
+    o.textContent = v.label || v.key;
+    sel.appendChild(o);
+  });
+  if (data.current) sel.value = data.current;
+  const status = document.getElementById('kokoroVoiceStatus');
+  if (status) status.textContent = '';
+  applyEngineVoiceVisibility();
+  sel.onchange = async () => {
+    sel.disabled = true;
+    try {
+      const r = await fetch('/kokoro/select', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key: sel.value })
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || d.status !== 'ok') throw new Error((d && d.error) || 'failed to switch');
+      if (status) status.textContent = 'Active';
+    } catch (err) {
+      if (status) status.textContent = 'Failed: ' + err.message;
+    } finally {
+      sel.disabled = false;
+    }
+  };
+}
+
+// ---- Voice engine picker (supertonic / kokoro / piper-plus / rhasspy piper-tts) -----
 // Shows ONLY the engine(s) that can speak the currently selected language, so a
 // language is never offered an incompatible engine. When both engines support
 // it, the user can choose which is preferred; when only one does, it's shown
@@ -3205,7 +3515,7 @@ async function updateVoiceEngineForLanguage() {
   engines.forEach(e => {
     const o = document.createElement('option');
     o.value = e.key;
-    // CPU engines stay out of RAM until selected; say so in the picker.
+    // Some engines stay out of memory until selected; say so in the picker.
     o.textContent = (e.label || e.key) + (e.loaded === false ? ' · loads on select' : '');
     sel.appendChild(o);
   });
@@ -3237,6 +3547,7 @@ async function updateVoiceEngineForLanguage() {
     }
   };
   applyEngineVoiceVisibility();
+  initKokoroVoices(lang);
 }
 
 window.addEventListener('DOMContentLoaded', () => {
@@ -3286,23 +3597,25 @@ function toggleImageButtons(enabled) {
     uploadButton.disabled = shouldDisable;
   }
 
+  updateCameraButton();
+
   // Handle camera section display mode
   toggleCameraDisplay(enabled);
 
   // Tooltip logic
   let tooltipMsg;
   if (isLlmOnlyMode()) {
-    tooltipMsg = 'Vision features disabled - LLM-only mode';
+    tooltipMsg = 'Vision Features Need a Vision Model';
   } else if (!enabled) {
-    tooltipMsg = 'To enable, check "Include image in the prompt" in settings.';
+    tooltipMsg = 'Turn On "Include Image in the Prompt" in Settings to Use Pictures';
   }
 
   if (tooltipMsg) {
     if (snapChatButton) snapChatButton.title = tooltipMsg;
     if (uploadButton) uploadButton.title = tooltipMsg;
   } else {
-    if (snapChatButton) snapChatButton.removeAttribute('title');
-    if (uploadButton) uploadButton.removeAttribute('title');
+    if (snapChatButton) snapChatButton.title = 'Take Photo';
+    if (uploadButton) uploadButton.title = 'Upload Image';
   }
 }
 
@@ -4007,6 +4320,7 @@ function controlEnabled() {
 function setModelStatus(text, kind) {
   const el = document.getElementById('modelStatus');
   if (_loadMirror.active) mirrorLoadStatus(text, kind);
+  if (kind === 'loading') announce('progress', { text });
   if (!el) return;
   el.textContent = text || '';
   el.className = 'model-status' + (kind ? ' ' + kind : '');
@@ -4867,7 +5181,7 @@ function updateHomeModelIndicator() {
     box.classList.remove('empty');
     box.title = others > 0 ? 'Active model — click to switch' : 'Active model — click to change';
   } else {
-    nameEl.textContent = 'No model loaded — choose one';
+    nameEl.textContent = 'No Model Loaded — Choose One';
     box.classList.add('empty');
     box.classList.remove('loaded');
     box.title = 'Open Settings to load a model';
@@ -4903,9 +5217,9 @@ function updateComposerEnabled() {
   const composer = document.getElementById('chatInput');
   if (input) {
     input.disabled = !ready;
-    input.placeholder = ready ? (_compareMode ? `Message all ${loadedChatModels().length} loaded models` : 'Message')
-      : (_modelBusy ? 'Loading model — please wait…'
-        : 'Load a model in Settings to start chatting…');
+    input.placeholder = ready ? (_compareMode ? `Message All ${loadedChatModels().length} Loaded Models` : 'Message')
+      : (_modelBusy ? 'Loading Model — Please Wait…'
+        : 'Load a Model in Settings to Start Chatting…');
   }
   if (send) send.disabled = !ready;
   if (typeof recordButton !== 'undefined' && recordButton) {
@@ -4915,8 +5229,8 @@ function updateComposerEnabled() {
     const asrMissing = controlEnabled() && !_asrActive;
     recordButton.disabled = !ready || asrMissing;
     recordButton.title = asrMissing
-      ? 'No speech-to-text model is active — pick one under Settings → Models'
-      : '';
+      ? 'No Speech-to-Text Model Is Active — Pick One Under Settings → Models'
+      : 'Record Audio';
   }
   if (composer) composer.classList.toggle('composer-locked', !ready);
   // Snap/upload additionally require a vision model. When not ready, force them
@@ -4926,6 +5240,7 @@ function updateComposerEnabled() {
     if (typeof snapChatButton !== 'undefined' && snapChatButton) snapChatButton.disabled = true;
     if (typeof uploadButton !== 'undefined' && uploadButton) uploadButton.disabled = true;
   }
+  updateCameraButton();
 }
 
 function initModelManage() {
@@ -4961,6 +5276,9 @@ async function unloadModel(name) {
   if (!name || _modelBusy) return;
   if (!window.confirm(`Unload "${name}" from the accelerator? You can load it again anytime.`)) return;
   _modelBusy = true;
+  const reopen = revealPersona();
+  let failed = false;
+  announce('model', { phase: 'unload', keep: loadedChatModels().some(m => m.name !== name) });
   updateManageButtons();
   // Same bar as a load. It fills against this model's measured unload time
   // once the board has timed one; before that it sweeps.
@@ -4979,6 +5297,7 @@ async function unloadModel(name) {
     setModelStatus(`Unloaded ${name}${secs}`, 'muted');
   } catch (err) {
     stopLoadTicker();
+    failed = true;
     setModelStatus(`Failed to unload ${name}: ${err.message}`, 'error');
   } finally {
     stopLoadTicker();
@@ -4986,6 +5305,8 @@ async function unloadModel(name) {
     _modelBusy = false;
     await refreshCatalog();
     if (typeof updateSelectedModelVisionState === 'function') updateSelectedModelVisionState();
+    announce('model', { phase: 'end', of: 'unload' });
+    if (failed && reopen) openSettings();   // the reason is written there
   }
 }
 
@@ -4997,6 +5318,9 @@ async function unloadAllModels() {
   const what = loaded.length === 1 ? `"${loaded[0].name}"` : `all ${loaded.length} models`;
   if (!window.confirm(`Unload ${what} from the accelerator? Speech-to-text stays loaded, and you can load them again anytime.`)) return;
   _modelBusy = true;
+  const reopen = revealPersona();
+  let trouble = false;
+  announce('model', { phase: 'unload' });
   updateManageButtons();
   // Fill against the measured unload times when every model has one.
   const times = loaded.map(m => m.estimatedUnloadS);
@@ -5015,12 +5339,14 @@ async function unloadAllModels() {
     const secs = (typeof data.unload_seconds === 'number' && data.unload_seconds > 0)
       ? ` in ${data.unload_seconds.toFixed(1)}s` : '';
     if (failed.length) {
+      trouble = true;
       setModelStatus(`Unloaded ${done.length}, but could not unload ${failed.join(', ')}`, 'error');
     } else {
       setModelStatus(`Unloaded ${done.length} model${done.length === 1 ? '' : 's'}${secs}`, 'muted');
     }
   } catch (err) {
     stopLoadTicker();
+    trouble = true;
     setModelStatus(`Failed to unload: ${err.message}`, 'error');
   } finally {
     stopLoadTicker();
@@ -5028,6 +5354,8 @@ async function unloadAllModels() {
     _modelBusy = false;
     await refreshCatalog();
     if (typeof updateSelectedModelVisionState === 'function') updateSelectedModelVisionState();
+    announce('model', { phase: 'end', of: 'unload' });
+    if (trouble && reopen) openSettings();   // the reason is written there
   }
 }
 
@@ -5076,6 +5404,7 @@ function updateAsrModelIndicator() {
 // that actually produced it, so RTF reads against the right engine.
 const TTS_ENGINE_LABELS = {
   'supertonic': 'Supertonic 3',
+  'kokoro': 'Kokoro',
   'piper-plus': 'piper-plus',
   'piper-tts': 'piper-tts',
   'browser': 'Browser',
@@ -5373,6 +5702,9 @@ async function loadModelAndActivate(name) {
 
   _modelBusy = true;
   _pendingLoad = name;   // the list row shows "Loading…" for this model
+  const reopen = revealPersona();
+  let failed = false;
+  announce('model', { phase: 'load' });
   if (select) select.disabled = true;
   updateManageButtons();
   clearModelError();
@@ -5414,6 +5746,7 @@ async function loadModelAndActivate(name) {
     // loaded alongside others carries the conversation over, like a switch.
     if (resident.length - ev.length <= 0) newChat();
   } catch (err) {
+    failed = true;
     setModelStatus('Load failed — see details below', 'error');
     showModelError(name, err.message);
   } finally {
@@ -5428,6 +5761,8 @@ async function loadModelAndActivate(name) {
     if (select) select.value = name;
     updateManageButtons();
     if (typeof updateSelectedModelVisionState === 'function') updateSelectedModelVisionState();
+    announce('model', { phase: 'end', of: 'load' });
+    if (failed && reopen) openSettings();   // the reason is written there
   }
 }
 
@@ -5618,6 +5953,7 @@ function clearModelError() {
 // Model-load progress bar. Model load has no reliable percentage, so this is an
 // INDETERMINATE animated bar: setModelLoadBar('active') shows it, null hides it.
 function setModelLoadBar(state) {
+  if (typeof state === 'number') announce('progress', { pct: state });
   const bar = document.getElementById('modelLoadBar');
   const panel = document.getElementById('modelLoadProgress');
   if (!bar) return;
@@ -6362,8 +6698,8 @@ function openVision() {
   modal.style.display = 'flex';
   document.body.classList.add('vision-open');
   // If the model is vision-capable but the camera never started, start it now.
-  if (!mediaStream && !isLlmOnlyMode()) {
-    try { startCamera().then(() => setVisionSource(_visionSource)).catch(() => {}); } catch (e) { /* ignore */ }
+  if (!cameraIsOn() && !isLlmOnlyMode()) {
+    try { borrowCamera().then(() => setVisionSource(_visionSource)).catch(() => {}); } catch (e) { /* ignore */ }
   }
   setVisionSource('camera');
   refreshVisionModelState();
@@ -6390,6 +6726,7 @@ function closeVision() {
   // Release this consumer of the shared stream; the rail keeps the camera on.
   const v = document.getElementById('visionVideo');
   if (v) v.srcObject = null;
+  returnCamera();
   try {
     if (document.fullscreenElement || document.webkitFullscreenElement) {
       const p = (document.exitFullscreen || document.webkitExitFullscreen).call(document);
@@ -6412,7 +6749,7 @@ function setVisionSource(source) {
       video.style.display = '';
       if (mediaStream && video.srcObject !== mediaStream) video.srcObject = mediaStream;
     }
-    setVisionHint(mediaStream ? '' : 'The camera is off — enable it, or switch to Image.');
+    setVisionHint(cameraIsOn() ? '' : 'The camera is off — enable it, or switch to Image.');
   } else {
     if (video) video.style.display = 'none';
     if (image) image.style.display = image.src ? '' : 'none';
@@ -6827,6 +7164,53 @@ function initShutdownButton() {
     const overlay = document.getElementById('shutdownOverlay');
     if (overlay) overlay.style.display = 'flex';
   });
+}
+
+// GUI restart: run.sh stops both processes and starts itself again. This page
+// waits for the new instance, reloads, and has the same models loaded again.
+const RESTORE_KEY = 'studioRestoreModels';
+function initRestart() {
+  document.querySelectorAll('.js-restart').forEach((b) => b.addEventListener('click', restartStudio));
+  restoreModels();
+}
+async function restartStudio() {
+  if (!window.confirm('Restart the GenAI Studio?\n\nIt takes about a minute. The current chat is cleared, for everyone who is connected. Loaded models are loaded again.')) return;
+  const buttons = document.querySelectorAll('.js-restart'), overlay = document.getElementById('shutdownOverlay');
+  const say = (title, sub) => { overlay.querySelector('.shutdown-title').textContent = title; document.getElementById('shutdownSub').textContent = sub; };
+  const health = async () => { try { const r = await fetch('/health', { cache: 'no-store', signal: AbortSignal.timeout(6000) }); return r.ok ? await r.json() : null; } catch (e) { return null; } };
+  buttons.forEach((b) => { b.disabled = true; });
+  try {
+    const loaded = ((await health()) || {}).chat_models_loaded || [];
+    const resp = await fetch('/restart', { method: 'POST' });
+    const before = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(before.error || 'The Studio could not be restarted.');
+    try { window.speechSynthesis?.cancel(); } catch (e) { /* ignore */ }
+    sessionStorage.setItem(RESTORE_KEY, JSON.stringify([...loaded.filter((n) => n !== _activeChatModel), ...loaded.filter((n) => n === _activeChatModel)]));
+    overlay.querySelector('.shutdown-icon').textContent = '↻';
+    overlay.classList.add('is-restarting');
+    overlay.style.display = 'flex';
+    closeSettings();
+    const since = Date.now();
+    say('Restarting the Studio', 'Stopping…');
+    for (;;) {
+      await new Promise((r) => setTimeout(r, 1500));
+      const now = await health(), waited = Math.round((Date.now() - since) / 1000);
+      if (now && now.instance !== before.instance && now.ok) { say('Restarting the Studio', 'Ready. Opening…'); location.reload(); return; }
+      if (waited > 240) say('Still Not Back', 'This takes longer than usual. Look at the Studio on the board, or start it there with ./run.sh. This page keeps trying.');
+      else say('Restarting the Studio', `${now && now.instance === before.instance ? 'Stopping' : now ? 'Starting the Model Server' : 'Starting'}… ${waited} s`);
+    }
+  } catch (err) {
+    buttons.forEach((b) => { b.disabled = false; });
+    window.alert(err.message);
+  }
+}
+async function restoreModels() {
+  let names = [];
+  try { names = JSON.parse(sessionStorage.getItem(RESTORE_KEY) || '[]'); sessionStorage.removeItem(RESTORE_KEY); } catch (e) { /* nothing to restore */ }
+  if (!names.length) return;
+  const known = () => Array.from(document.getElementById('chatModelSelect')?.options || []).map((o) => o.value);
+  for (let i = 0; i < 60 && !known().includes(names.at(-1)); i++) await new Promise((r) => setTimeout(r, 500));
+  for (const name of names.slice(-Math.max(1, _maxResident))) if (known().includes(name)) await loadModelAndActivate(name);
 }
 
 // ---- Showcase: the Modalix + LLiMa story, embedded full-screen in-app ----

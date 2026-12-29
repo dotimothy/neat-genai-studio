@@ -26,6 +26,10 @@ _LANGUAGE_ALIASES = {
     "portuguese": "pt",
     "spanish": "es",
     "vietnamese": "vi",
+    # Whisper tells the written forms of Norwegian apart; the voice is one.
+    "nb": "no",
+    "nn": "no",
+    "nynorsk": "no",
 }
 
 
@@ -35,7 +39,8 @@ def normalize_language_code(value: Any) -> str:
     if not language:
         return ""
     language = _LANGUAGE_ALIASES.get(language, language)
-    return language.split("-", 1)[0]
+    base = language.split("-", 1)[0]
+    return _LANGUAGE_ALIASES.get(base, base)
 
 
 def _optional_float(value: Any) -> float | None:

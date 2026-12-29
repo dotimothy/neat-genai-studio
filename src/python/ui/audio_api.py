@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Any, Iterable, Mapping
 
 # OpenAI's documented bounds for ``speed``. Engines clamp further to their own
-# range (Supertonic 0.7-2.0, Piper 0.5-2.0); the effective value is reported.
+# range (Supertonic 0.7-2.0, Kokoro and Piper 0.5-2.0); the effective value is reported.
 SPEED_MIN = 0.25
 SPEED_MAX = 4.0
 SPEED_DEFAULT = 1.0
@@ -29,6 +29,7 @@ SPEED_ALIASES = ("utterance_speed", "utteranceSpeed")   # pre-standard field nam
 # client error rather than a silent swap to another engine.
 SPEECH_ENGINE_ALIASES = {
     "supertonic": "supertonic", "supertonic-tts": "supertonic", "mla": "supertonic",
+    "kokoro": "kokoro", "kokoro-tts": "kokoro", "kokoro-82m": "kokoro",
     "piper-plus": "piper-plus", "piperplus": "piper-plus",
     "piper-tts": "piper-tts", "pipertts": "piper-tts", "piper": "piper-tts", "rhasspy": "piper-tts",
 }
@@ -43,7 +44,7 @@ def speech_model(value: Any) -> str:
         return "default"
     if name in SPEECH_ENGINE_ALIASES:
         return SPEECH_ENGINE_ALIASES[name]
-    accepted = ", ".join(("default", "supertonic", "piper-plus", "piper-tts"))
+    accepted = ", ".join(("default", "supertonic", "kokoro", "piper-plus", "piper-tts"))
     raise AudioApiError(400, f"model '{value}' is not a speech engine; use one of {accepted}", "model")
 
 
@@ -199,6 +200,7 @@ def format_transcription(result: Mapping, asr: Mapping | None, response_format: 
 
 
 def build_voices_listing(engines: Iterable[Mapping], *, supertonic: Mapping | None = None,
+                         kokoro: Mapping | None = None,
                          piper_plus: Mapping | None = None, piper_tts: Mapping | None = None,
                          default_engine: str | None = None) -> dict:
     """Assemble ``GET /v1/audio/voices``.
@@ -208,7 +210,7 @@ def build_voices_listing(engines: Iterable[Mapping], *, supertonic: Mapping | No
     of dicts with at least ``id`` and ``label``). Engines without a server-side
     voice (the browser) are omitted.
     """
-    details = {"supertonic": supertonic, "piper-plus": piper_plus, "piper-tts": piper_tts}
+    details = {"supertonic": supertonic, "kokoro": kokoro, "piper-plus": piper_plus, "piper-tts": piper_tts}
     listed = []
     all_languages: set[str] = set()
     for engine in engines:
